@@ -1,0 +1,226 @@
+"""Business logic: match SKUs to Odoo, build the per-item profit table, pricing and stock forecast."""
+import re
+
+import numpy as np
+import pandas as pd
+import streamlit as st
+
+from core import db
+
+FEE_COLS = ["referral", "fulfillment_fee", "shipping_credit", "other_fees", "subsidies", "others"]
+FEE_VAT = 0.15  # noon fees and subsidies are reported including 15% VAT
+DEFAULT_TAX = 0.15
+
+
+# ---------------------------------------------------------------- SKU matching
+def _norm(code):
+    if code is None or (isinstance(code, float) and np.isnan(code)):
+        return None
+    s = str(code).strip().upper()
+    if s.endswith(".0"):
+        s = s[:-2]
+    return s.lstrip("0") or s
+
+
+def split_pack(partner_sku):
+    """'6285147001514X2' -> ('6285147001514', 2);  '3575410727351D' -> ('3575410727351', 1)."""
+    s = _norm(partner_sku)
+    if not s:
+        return None, 1
+    m = re.match(r"^(.*?)[-_ ]?X(\d{1,2})$", s)
+    qty = 1
+    if m and m.group(1):
+        s, qty = m.group(1), int(m.group(2))
+    if re.match(r"^\d{8,}[A-Z]{1,3}$", s):
+        s = re.sub(r"[A-Z]+$", "", s)
+    return s, qty
+
+
+def match_products(skus, products, sku_map):
+    """Return a frame partner_sku -> odoo_id, pack_qty, match_type."""
+    lookup = {}
+    for col in ["noon_ref", "barcode", "default_code"]:  # later columns win ties
+        for oid, v in zip(products["odoo_id"], products[col]):
+            k = _norm(v)
+            if k:
+                lookup[k] = oid
+    manual = {str(r.partner_sku): (r.odoo_ref, r.pack_qty) for r in sku_map.itertuples()}
+    out = []
+    for sku in pd.Series(skus).dropna().unique():
+        if sku in manual:
+            ref, qty = manual[sku]
+            out.append((sku, lookup.get(_norm(ref)), int(qty or 1), "manual"))
+            continue
+        k = _norm(sku)
+        if k in lookup:
+            out.append((sku, lookup[k], 1, "exact"))
+            continue
+        base, qty = split_pack(sku)
+        if base in lookup:
+            out.append((sku, lookup[base], qty, "pack" if qty > 1 else "suffix"))
+        else:
+            out.append((sku, None, 1, "unmatched"))
+    return pd.DataFrame(out, columns=["partner_sku", "odoo_id", "pack_qty", "match_type"])
+
+
+# ---------------------------------------------------------------- data loading
+@st.cache_data(ttl=300, show_spinner=False)
+def load_all(_version):
+    sales = db.read("SELECT * FROM sales")
+    tx = db.read("SELECT * FROM transactions")
+    products = db.read("SELECT * FROM products")
+    sku_map = db.read("SELECT * FROM sku_map")
+    return sales, tx, products, sku_map
+
+
+def data_version():
+    """Changes whenever data changes, so the cache refreshes after uploads / syncs."""
+    v = db.read("SELECT (SELECT COUNT(*) FROM uploads) AS u, (SELECT MAX(id) FROM uploads) AS m, "
+                "(SELECT COUNT(*) FROM sku_map) AS s")
+    return f"{v.iloc[0].tolist()}|{db.get_setting('odoo_last_sync', '')}"
+
+
+def _damaged(x):
+    return x.isna() | x.astype(str).str.contains(r"E\+", regex=True)
+
+
+def repair_skus(s, tx):
+    """Excel turns long barcodes into '6.28108E+12'. Recover them from the Transaction View
+    (same item) or from other rows with the same noon SKU."""
+    bad = _damaged(s["partner_sku"])
+    if not bad.any():
+        return s
+    good_tx = tx[~_damaged(tx["partner_sku"])]
+    by_item = good_tx.dropna(subset=["item_nr"]).drop_duplicates("item_nr").set_index("item_nr")["partner_sku"]
+    by_sku = pd.concat([
+        good_tx.dropna(subset=["noon_sku"]).drop_duplicates("noon_sku").set_index("noon_sku")["partner_sku"],
+        s[~bad].dropna(subset=["noon_sku"]).drop_duplicates("noon_sku").set_index("noon_sku")["partner_sku"],
+    ])
+    by_sku = by_sku[~by_sku.index.duplicated(keep="last")]
+    fixed = s.loc[bad, "item_nr"].map(by_item).fillna(s.loc[bad, "noon_sku"].map(by_sku))
+    s.loc[bad, "partner_sku"] = fixed.fillna(s.loc[bad, "partner_sku"])
+    return s
+
+
+# ---------------------------------------------------------------- per-item table
+def build_items(sales, tx, products, sku_map):
+    if sales.empty:
+        return pd.DataFrame()
+    s = repair_skus(sales.copy(), tx)
+    s["order_ts"] = pd.to_datetime(s["order_ts"], errors="coerce")
+    s["order_date"] = s["order_ts"].dt.normalize()
+    s["month"] = s["order_ts"].dt.strftime("%Y-%m")
+
+    # 1) fees reported per item
+    tx = tx.copy()
+    order_tx = tx[tx["tx_type"].isin(["order", "order_update"])]
+    item_tx = order_tx[order_tx["item_nr"].notna() & (order_tx["item_nr"] != "")]
+    agg_cols = ["net_proceeds"] + FEE_COLS
+    per_item = item_tx.groupby("item_nr")[agg_cols].sum()
+    per_item["has_tx"] = True
+    s = s.merge(per_item, left_on="item_nr", right_index=True, how="left")
+
+    # 2) fees reported per order (mostly FBP shipping) -> split across the order's items by price
+    ord_tx = order_tx[order_tx["item_nr"].isna() | (order_tx["item_nr"] == "")]
+    per_order = ord_tx.groupby("order_nr")[FEE_COLS].sum()
+    share = s["offer_price"] / s.groupby("order_nr")["offer_price"].transform("sum").replace(0, np.nan)
+    share = share.fillna(1 / s.groupby("order_nr")["item_nr"].transform("count"))
+    for c in FEE_COLS:
+        s[c] = s[c].fillna(0) + s["order_nr"].map(per_order[c]).fillna(0) * share
+    s["has_tx"] = s["has_tx"].fillna(False) | s["order_nr"].isin(per_order.index)
+    s["net_proceeds"] = s["net_proceeds"].fillna(0)
+
+    # 3) estimate revenue / fees for delivered items that noon has not settled yet
+    settled = s[s["has_tx"] & (s["net_proceeds"] > 0)]
+    ref_rate = (-settled["referral"].sum() / settled["net_proceeds"].sum()) if len(settled) else 0.11
+    fee_by_model = settled.groupby("fulfillment")[["fulfillment_fee", "shipping_credit", "other_fees",
+                                                     "subsidies"]].mean().sum(axis=1)
+    pending = (~s["has_tx"] | (s["net_proceeds"] == 0)) & s["status"].eq("Delivered")
+    s["estimated"] = pending
+    s.loc[pending, "net_proceeds"] = s.loc[pending, "offer_price"]
+    s.loc[pending, "referral"] = -s.loc[pending, "offer_price"] * ref_rate
+    s.loc[pending, "fulfillment_fee"] = s.loc[pending, "fulfillment"].map(fee_by_model).fillna(0)
+
+    # 4) cost & tax from Odoo
+    m = match_products(s["partner_sku"], products, sku_map)
+    s = s.merge(m, on="partner_sku", how="left")
+    p = products.set_index("odoo_id")
+    s["product_name"] = s["odoo_id"].map(p["name"]) if len(p) else None
+    tx_titles = tx.dropna(subset=["partner_sku", "title"]).drop_duplicates("partner_sku") \
+        .set_index("partner_sku")["title"]
+    s["product_name"] = s["product_name"].fillna(s["partner_sku"].map(tx_titles)).fillna(s["partner_sku"])
+    s["unit_cost"] = s["odoo_id"].map(p["cost"]) if len(p) else np.nan
+    s["tax_rate"] = (s["odoo_id"].map(p["tax_rate"]) if len(p) else np.nan)
+    s["tax_rate"] = s["tax_rate"].fillna(DEFAULT_TAX)
+    s["pack_qty"] = s["pack_qty"].fillna(1).astype(int)
+    s["cost_missing"] = s["unit_cost"].isna() | (s["unit_cost"] <= 0)
+
+    # 5) profit (everything ex-VAT: VAT collected is owed to ZATCA, VAT on fees is reclaimable)
+    s["units"] = (s["net_proceeds"] > 0).astype(int)
+    s["sales"] = s["net_proceeds"]
+    s["vat"] = s["sales"] * s["tax_rate"] / (1 + s["tax_rate"])
+    s["fees"] = s[FEE_COLS].sum(axis=1)
+    s["fees_ex_vat"] = s["fees"] / (1 + FEE_VAT)
+    s["cost"] = s["unit_cost"].fillna(0) * s["pack_qty"] * s["units"]
+    s["profit"] = s["sales"] - s["vat"] + s["fees_ex_vat"] - s["cost"]
+    s["net_sales"] = s["sales"] - s["vat"]
+    s["profit_status"] = np.select([s["profit"] > 0.005, s["profit"] < -0.005], ["Profit", "Loss"], "Break-even")
+    return s
+
+
+def get_items():
+    sales, tx, products, sku_map = load_all(data_version())
+    return build_items(sales, tx, products, sku_map), products, tx
+
+
+# ---------------------------------------------------------------- pricing
+def pricing_table(items, target_margin):
+    sold = items[items["units"] > 0]
+    if sold.empty:
+        return pd.DataFrame()
+    g = sold.groupby(["partner_sku", "fulfillment"]).agg(
+        product=("product_name", "first"), brand=("brand", "first"),
+        units=("units", "sum"), avg_price=("sales", "mean"),
+        referral=("referral", "sum"), sales=("sales", "sum"),
+        other_fees=("fees", "sum"), unit_cost=("unit_cost", "first"),
+        pack_qty=("pack_qty", "first"), tax_rate=("tax_rate", "first"),
+        profit=("profit", "sum"),
+    ).reset_index()
+    g["referral_rate"] = (-g["referral"] / g["sales"]).clip(0, 0.5)
+    g["fixed_fee"] = -(g["other_fees"] - g["referral"]) / g["units"]  # fulfilment + shipping per unit, incl VAT
+    g["cost"] = g["unit_cost"] * g["pack_qty"]
+    t = g["tax_rate"]
+    # price P (incl VAT):  P/(1+t) - r*P/1.15 - F/1.15 - C = m * P/(1+t)
+    denom_bep = 1 / (1 + t) - g["referral_rate"] / (1 + FEE_VAT)
+    base = g["cost"] + g["fixed_fee"] / (1 + FEE_VAT)
+    g["break_even_price"] = base / denom_bep
+    g["target_price"] = base / (denom_bep - target_margin / (1 + t))
+    g["margin_now"] = g["profit"] / (g["sales"] / (1 + t))
+    g["gap"] = g["avg_price"] - g["target_price"]
+    g.loc[g["cost"].isna() | (g["cost"] <= 0), ["break_even_price", "target_price", "gap", "margin_now"]] = np.nan
+    return g
+
+
+# ---------------------------------------------------------------- stock forecast
+def stock_forecast(items, products, window_days, horizon_days, lead_days, safety_days):
+    sold = items[(items["units"] > 0) & items["odoo_id"].notna()].copy()
+    end = items["order_date"].max()
+    start = end - pd.Timedelta(days=window_days - 1)
+    recent = sold[sold["order_date"] >= start]
+    recent["base_units"] = recent["units"] * recent["pack_qty"]
+    v = recent.groupby("odoo_id").agg(units_sold=("base_units", "sum"),
+                                      partner_skus=("partner_sku", lambda x: ", ".join(sorted(set(x)))),
+                                      brand=("brand", "first"))
+    df = products.set_index("odoo_id")[["name", "default_code", "barcode", "qty_on_hand", "cost"]].join(v, how="left")
+    df["units_sold"] = df["units_sold"].fillna(0)
+    df["daily_rate"] = df["units_sold"] / window_days
+    df["forecast_qty"] = np.ceil(df["daily_rate"] * horizon_days)
+    df["days_of_cover"] = np.where(df["daily_rate"] > 0, df["qty_on_hand"] / df["daily_rate"], np.inf)
+    need = df["daily_rate"] * (lead_days + horizon_days + safety_days)
+    df["reorder_qty"] = np.ceil(np.maximum(need - df["qty_on_hand"].clip(lower=0), 0))
+    df["stock_value"] = df["qty_on_hand"].clip(lower=0) * df["cost"]
+    df["status"] = np.select(
+        [df["qty_on_hand"] <= 0, df["days_of_cover"] <= lead_days + safety_days, df["days_of_cover"] > 120],
+        ["Out of stock", "Reorder now", "Overstock"], "OK")
+    df.loc[(df["daily_rate"] == 0) & (df["qty_on_hand"] > 0), "status"] = "No sales"
+    return df.reset_index(), start, end

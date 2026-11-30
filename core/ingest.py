@@ -1,0 +1,107 @@
+"""Read noon export files (Sales report, Transaction View) into the database."""
+import io
+
+import pandas as pd
+
+from core import db
+
+SALES_COLS = {"item_nr", "partner_sku", "status", "offer_price", "fulfillment_model", "order_timestamp"}
+TX_COLS = {"Item Nr", "Order Nr", "Transaction Type", "Net Proceeds", "Total"}
+
+FULFILLMENT_NAMES = {
+    "fulfilled by noon (fbn)": "Express",
+    "fbn": "Express",
+    "fulfilled by partner (fbp)": "Market",
+    "fbp": "Market",
+    "supermall": "Supermall",
+}
+
+
+def _clean_sku(v):
+    if pd.isna(v):
+        return None
+    s = str(v).strip()
+    if s.endswith(".0"):
+        s = s[:-2]
+    return s
+
+
+def detect_kind(df):
+    cols = set(df.columns)
+    if SALES_COLS <= cols:
+        return "sales"
+    if TX_COLS <= cols:
+        return "transactions"
+    return None
+
+
+def read_file(name, content):
+    if name.lower().endswith(".csv"):
+        return pd.read_csv(io.BytesIO(content), dtype=str)
+    return pd.read_excel(io.BytesIO(content), dtype=str)
+
+
+def _num(s):
+    return pd.to_numeric(s, errors="coerce").fillna(0.0)
+
+
+def load_sales(df, upload_id):
+    out = pd.DataFrame({
+        "item_nr": df["item_nr"].str.strip(),
+        "order_nr": df["item_nr"].str.strip().str.rsplit("-", n=1).str[0],
+        "partner_sku": df["partner_sku"].map(_clean_sku),
+        "noon_sku": df.get("sku"),
+        "status": df["status"].str.strip(),
+        "offer_price": _num(df["offer_price"]),
+        "brand": df.get("brand_code"),
+        "family": df.get("family"),
+        "fulfillment": df["fulfillment_model"].str.strip().str.lower().map(FULFILLMENT_NAMES)
+        .fillna(df["fulfillment_model"]),
+        "order_ts": pd.to_datetime(df["order_timestamp"], errors="coerce").dt.strftime("%Y-%m-%d %H:%M"),
+        "delivered_ts": pd.to_datetime(df.get("delivered_timestamp"), errors="coerce").dt.strftime("%Y-%m-%d %H:%M")
+        if "delivered_timestamp" in df else None,
+        "upload_id": upload_id,
+    })
+    out = out[out["item_nr"].notna()]
+    return db.upsert(out, "sales", "item_nr")
+
+
+def load_transactions(df, upload_id):
+    df = df.copy()
+    c = lambda name: _num(df[name]) if name in df else 0.0  # noqa: E731
+    out = pd.DataFrame({
+        "order_nr": df["Order Nr"],
+        "item_nr": df["Item Nr"],
+        "partner_sku": df.get("Partner SKUs", pd.Series(dtype=str)).map(_clean_sku),
+        "noon_sku": df.get("SKUs"),
+        "title": df.get("Title"),
+        "tx_type": df["Transaction Type"],
+        "tx_date": pd.to_datetime(df.get("Transaction Date"), errors="coerce").dt.strftime("%Y-%m-%d"),
+        "order_date": pd.to_datetime(df.get("Order Date"), errors="coerce").dt.strftime("%Y-%m-%d"),
+        "net_proceeds": c("Net Proceeds"),
+        "referral": c("Referral Fee including VAT"),
+        "fulfillment_fee": c("Fullfilment & Logistics Fees including VAT"),
+        "shipping_credit": c("Shipping Credits including VAT"),
+        "other_fees": c("Other Order Fees including VAT"),
+        "subsidies": c("Order Subsidies including VAT"),
+        "others": c("Others including VAT"),
+        "non_order": c("Non-Order Fees including VAT") + c("Non-Order Subsidies including VAT"),
+        "total": c("Total"),
+        "upload_id": upload_id,
+    })
+    # A stable key so uploading the same file twice does not double count.
+    raw = df.fillna("").astype(str).agg("|".join, axis=1)
+    occurrence = raw.groupby(raw).cumcount()
+    out["row_hash"] = [db.row_hash([r, o]) for r, o in zip(raw, occurrence)]
+    return db.upsert(out, "transactions", "row_hash")
+
+
+def ingest(name, content):
+    df = read_file(name, content)
+    df.columns = [str(c).strip() for c in df.columns]
+    kind = detect_kind(df)
+    if kind is None:
+        raise ValueError("الملف ده مش Sales report ولا Transaction View من نون — راجع الأعمدة.")
+    upload_id = db.save_upload(kind, name, content, len(df))
+    n = load_sales(df, upload_id) if kind == "sales" else load_transactions(df, upload_id)
+    return kind, n

@@ -1,0 +1,141 @@
+"""Storage layer.
+
+Uses the Postgres database in DATABASE_URL (Supabase) when configured, otherwise a
+local SQLite file (handy for running on your own computer).
+"""
+import hashlib
+import os
+from datetime import datetime, timezone
+
+import pandas as pd
+import streamlit as st
+from sqlalchemy import create_engine, text
+
+
+def _secret(key, default=None):
+    try:
+        return st.secrets.get(key, os.environ.get(key, default))
+    except Exception:
+        return os.environ.get(key, default)
+
+
+@st.cache_resource
+def get_engine():
+    url = _secret("DATABASE_URL")
+    if url:
+        if url.startswith("postgres://"):
+            url = url.replace("postgres://", "postgresql+psycopg2://", 1)
+        elif url.startswith("postgresql://"):
+            url = url.replace("postgresql://", "postgresql+psycopg2://", 1)
+        engine = create_engine(url, pool_pre_ping=True, pool_size=3, max_overflow=2)
+    else:
+        engine = create_engine("sqlite:///noon_local.db")
+    _init(engine)
+    return engine
+
+
+def is_postgres():
+    return get_engine().dialect.name == "postgresql"
+
+
+BLOB = "BYTEA"
+
+
+def _init(engine):
+    blob = "BYTEA" if engine.dialect.name == "postgresql" else "BLOB"
+    stmts = [
+        f"""CREATE TABLE IF NOT EXISTS uploads (
+            id SERIAL PRIMARY KEY, kind TEXT, filename TEXT, rows INTEGER,
+            uploaded_at TEXT, content {blob})""",
+        """CREATE TABLE IF NOT EXISTS sales (
+            item_nr TEXT PRIMARY KEY, order_nr TEXT, partner_sku TEXT, noon_sku TEXT,
+            status TEXT, offer_price DOUBLE PRECISION, brand TEXT, family TEXT,
+            fulfillment TEXT, order_ts TEXT, delivered_ts TEXT, upload_id INTEGER)""",
+        """CREATE TABLE IF NOT EXISTS transactions (
+            row_hash TEXT PRIMARY KEY, order_nr TEXT, item_nr TEXT, partner_sku TEXT, noon_sku TEXT, title TEXT,
+            tx_type TEXT, tx_date TEXT, order_date TEXT,
+            net_proceeds DOUBLE PRECISION, referral DOUBLE PRECISION, fulfillment_fee DOUBLE PRECISION,
+            shipping_credit DOUBLE PRECISION, other_fees DOUBLE PRECISION, subsidies DOUBLE PRECISION,
+            others DOUBLE PRECISION, non_order DOUBLE PRECISION, total DOUBLE PRECISION, upload_id INTEGER)""",
+        """CREATE TABLE IF NOT EXISTS products (
+            odoo_id INTEGER PRIMARY KEY, default_code TEXT, barcode TEXT, noon_ref TEXT, name TEXT,
+            cost DOUBLE PRECISION, qty_on_hand DOUBLE PRECISION, list_price DOUBLE PRECISION,
+            tax_rate DOUBLE PRECISION, category TEXT, synced_at TEXT)""",
+        """CREATE TABLE IF NOT EXISTS sku_map (
+            partner_sku TEXT PRIMARY KEY, odoo_ref TEXT, pack_qty INTEGER)""",
+        "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)",
+    ]
+    if engine.dialect.name != "postgresql":
+        stmts[0] = stmts[0].replace("SERIAL PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT")
+    with engine.begin() as con:
+        for s in stmts:
+            con.execute(text(s))
+
+
+def now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def read(sql, **params):
+    with get_engine().connect() as con:
+        return pd.read_sql(text(sql), con, params=params)
+
+
+def execute(sql, **params):
+    with get_engine().begin() as con:
+        con.execute(text(sql), params)
+
+
+def save_upload(kind, filename, content, rows):
+    with get_engine().begin() as con:
+        r = con.execute(
+            text("INSERT INTO uploads (kind, filename, rows, uploaded_at, content) "
+                 "VALUES (:k, :f, :r, :t, :c) RETURNING id"),
+            dict(k=kind, f=filename, r=rows, t=now(), c=content),
+        )
+        return r.scalar()
+
+
+def upsert(df, table, key):
+    """Replace rows with the same key, then insert. Works on Postgres and SQLite."""
+    if df.empty:
+        return 0
+    df = df.drop_duplicates(subset=[key], keep="last")
+    keys = df[key].astype(str).tolist()
+    with get_engine().begin() as con:
+        for i in range(0, len(keys), 500):
+            chunk = keys[i:i + 500]
+            ph = ",".join(f":k{j}" for j in range(len(chunk)))
+            con.execute(text(f"DELETE FROM {table} WHERE {key} IN ({ph})"),
+                        {f"k{j}": v for j, v in enumerate(chunk)})
+        df.to_sql(table, con, if_exists="append", index=False, method="multi", chunksize=500)
+    return len(df)
+
+
+def replace_table(df, table):
+    with get_engine().begin() as con:
+        con.execute(text(f"DELETE FROM {table}"))
+        if not df.empty:
+            df.to_sql(table, con, if_exists="append", index=False, method="multi", chunksize=500)
+
+
+def delete_upload(upload_id):
+    with get_engine().begin() as con:
+        for t in ("sales", "transactions"):
+            con.execute(text(f"DELETE FROM {t} WHERE upload_id = :i"), dict(i=upload_id))
+        con.execute(text("DELETE FROM uploads WHERE id = :i"), dict(i=upload_id))
+
+
+def get_setting(key, default=None):
+    df = read("SELECT value FROM settings WHERE key = :k", k=key)
+    return df.iloc[0, 0] if len(df) else default
+
+
+def set_setting(key, value):
+    with get_engine().begin() as con:
+        con.execute(text("DELETE FROM settings WHERE key = :k"), dict(k=key))
+        con.execute(text("INSERT INTO settings (key, value) VALUES (:k, :v)"), dict(k=key, v=str(value)))
+
+
+def row_hash(values):
+    return hashlib.sha1("|".join(map(str, values)).encode()).hexdigest()
