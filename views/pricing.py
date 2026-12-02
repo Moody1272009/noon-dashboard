@@ -17,37 +17,57 @@ if tbl.empty:
 
 st.markdown(
     "Uses each SKU's **actual** noon referral % and fulfilment/shipping fee per unit from your Transaction "
-    "View, the **Odoo cost**, and VAT (15% on taxable items; fees always carry 15% VAT, which you reclaim). "
+    "View, the **last purchase price from Odoo**, and VAT (15% on taxable items; fees always carry 15% VAT, which you reclaim). "
     "Margin = profit ÷ sales ex-VAT.")
 
-c = st.columns(4)
-c[0].metric("SKUs reviewed", len(tbl))
-c[1].metric("Selling below break-even", int((tbl["avg_price"] < tbl["break_even_price"]).sum()))
-c[2].metric(f"Below {target:.0%} target", int((tbl["gap"] < 0).sum()))
-c[3].metric("No Odoo cost", int(tbl["cost"].isna().sum() + (tbl["cost"] <= 0).sum()))
+below_be = tbl["avg_price"] < tbl["break_even_price"]
+below_t = tbl["gap"] < 0
+no_cost = tbl["cost"].isna() | (tbl["cost"] <= 0)
+open_ = ui.card_buttons([
+    ("all", "SKUs reviewed", f"{len(tbl):,}", "#2a6fdb"),
+    ("be", "Selling below break-even", f"{int(below_be.sum()):,}", "#d64545"),
+    ("target", f"Below {target:.0%} target", f"{int(below_t.sum()):,}", "#f2a900"),
+    ("nocost", "No Odoo cost", f"{int(no_cost.sum()):,}", "#8e44ad"),
+], key="price")
 
-view = st.radio("Show", ["Below target", "Below break-even", "All"], horizontal=True)
-t = tbl
-if view == "Below target":
-    t = t[t["gap"] < 0]
-elif view == "Below break-even":
-    t = t[t["avg_price"] < t["break_even_price"]]
-t = t.sort_values("units", ascending=False)
-
-cols = ["partner_sku", "product", "brand", "fulfillment", "units", "cost", "cost_basis", "avg_price", "referral_rate",
-        "fixed_fee", "margin_now", "break_even_price", "target_price", "gap"]
-st.dataframe(t[cols], hide_index=True, width="stretch", height=560, column_config={
-    "cost": st.column_config.NumberColumn("cost (ex VAT)", format="%.2f"),
+money2 = lambda label: st.column_config.NumberColumn(label, format="%.2f")  # noqa: E731
+cfg = {
+    "partner_sku": st.column_config.TextColumn("SKU"),
+    "cost": money2("آخر سعر شراء / التكلفة"),
     "cost_basis": st.column_config.TextColumn("cost from"),
-    "avg_price": st.column_config.NumberColumn("current price", format="%.2f"),
+    "avg_price": money2("السعر الحالي"),
     "referral_rate": st.column_config.NumberColumn("referral %", format="percent"),
-    "fixed_fee": st.column_config.NumberColumn("fulfil+ship /unit", format="%.2f"),
-    "margin_now": st.column_config.NumberColumn("margin now", format="percent"),
-    "break_even_price": st.column_config.NumberColumn("break-even price", format="%.2f"),
-    "target_price": st.column_config.NumberColumn(f"price for {target:.0%}", format="%.2f"),
-    "gap": st.column_config.NumberColumn("current − target", format="%.2f")})
-st.download_button("⬇️ Download price review (CSV)", t[cols].to_csv(index=False).encode("utf-8-sig"),
-                   "price_review.csv")
+    "fixed_fee": money2("شحن+تخزين /قطعة"),
+    "margin_now": st.column_config.NumberColumn("الهامش الحالي", format="percent"),
+    "break_even_price": money2("سعر التعادل"),
+    "target_price": money2(f"السعر لهامش {target:.0%}"),
+    "gap": money2("الحالي − المطلوب"),
+    "increase": money2("الزيادة المطلوبة"),
+    "profit_per_unit": money2("الربح/الخسارة للقطعة"),
+    "profit": st.column_config.NumberColumn("الربح/الخسارة الإجمالي", format="%.0f"),
+    "sales": st.column_config.NumberColumn("المبيعات", format="%.0f"),
+}
+search = ("partner_sku", "product", "brand")
+if open_ == "all":
+    ui.report_table(tbl.sort_values("units", ascending=False),
+                    ["partner_sku", "product", "brand", "fulfillment", "units", "avg_price", "cost", "cost_basis",
+                     "break_even_price", "target_price", "margin_now"],
+                    cfg, "price_all_skus", "كل المنتجات المباعة", search)
+elif open_ == "be":
+    ui.report_table(tbl[below_be].sort_values("profit"),
+                    ["partner_sku", "product", "brand", "fulfillment", "units", "avg_price", "break_even_price",
+                     "cost", "referral_rate", "fixed_fee", "profit_per_unit", "profit"],
+                    cfg, "price_below_break_even", "🔴 منتجات بتتباع تحت سعر التعادل (بتخسر)", search)
+elif open_ == "target":
+    t = tbl[below_t].assign(increase=lambda d: d["target_price"] - d["avg_price"]).sort_values("units", ascending=False)
+    ui.report_table(t, ["partner_sku", "product", "brand", "fulfillment", "units", "avg_price", "margin_now",
+                        "target_price", "increase", "cost", "referral_rate", "fixed_fee"],
+                    cfg, "price_below_target", f"🟠 منتجات هامشها أقل من {target:.0%}", search)
+elif open_ == "nocost":
+    ui.report_table(tbl[no_cost].sort_values("sales", ascending=False),
+                    ["partner_sku", "product", "brand", "fulfillment", "units", "sales", "avg_price"],
+                    cfg, "price_no_cost", "🟣 منتجات مالهاش تكلفة في Odoo", search)
+    st.caption("اربطها بالـ Internal Reference أو الباركود من صفحة **Upload and Odoo → SKU mapping**.")
 
 st.divider()
 st.subheader("🧮 Quick price calculator")

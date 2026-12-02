@@ -23,45 +23,76 @@ with st.sidebar:
 df, start, end = calc.stock_forecast(items, products, window, horizon, lead, safety)
 st.caption(f"Sales rate based on {start:%d %b %Y} → {end:%d %b %Y} (latest uploaded sales).")
 
-active = df[(df["units_sold"] > 0) | (df["qty_on_hand"] > 0)]
-c = st.columns(5)
-c[0].metric("Active SKUs", f"{len(active):,}")
-c[1].metric("Stock value (cost)", ui.money(df["stock_value"].sum()))
-c[2].metric("Reorder now", int((df["status"] == "Reorder now").sum()))
-c[3].metric("Out of stock & selling", int(((df["status"] == "Out of stock") & (df["units_sold"] > 0)).sum()))
-c[4].metric("No sales (dead stock)", int((df["status"] == "No sales").sum()))
+active = df[(df["units_sold"] > 0) | (df["qty_on_hand"] > 0)].copy()
+active["days_of_cover"] = active["days_of_cover"].replace(np.inf, np.nan)
+reorder = active[active["status"] == "Reorder now"]
+oos = active[(active["status"] == "Out of stock") & (active["units_sold"] > 0)]
+dead = active[active["status"] == "No sales"]
 
+open_ = ui.card_buttons([
+    ("active", "Active SKUs", f"{len(active):,}", "#2a6fdb"),
+    ("value", "Stock value (cost)", ui.money(active["stock_value"].sum()), "#1e9e5a"),
+    ("reorder", "Reorder now", f"{len(reorder):,}", "#f2a900"),
+    ("oos", "Out of stock & selling", f"{len(oos):,}", "#d64545"),
+    ("dead", "No sales (dead stock)", f"{len(dead):,}", "#9aa0a6"),
+], key="inv")
+
+num = lambda label, fmt="%.0f": st.column_config.NumberColumn(label, format=fmt)  # noqa: E731
+cfg = {
+    "name": st.column_config.TextColumn("المنتج", width="large"),
+    "default_code": st.column_config.TextColumn("Internal Ref"),
+    "qty_on_hand": num("المتاح"),
+    "units_sold": num(f"مباع آخر {window} يوم"),
+    "daily_rate": num("بيع/يوم", "%.2f"),
+    "days_of_cover": num("أيام متبقية"),
+    "forecast_qty": num(f"توقع {horizon} يوم"),
+    "reorder_qty": num("الكمية المقترحة"),
+    "cost": num("آخر سعر شراء", "%.2f"),
+    "cost_basis": st.column_config.TextColumn("cost from"),
+    "stock_value": num("قيمة المخزون"),
+    "order_value": num("قيمة الطلب"),
+    "share": st.column_config.NumberColumn("% من القيمة", format="percent"),
+    "last_purchase_date": st.column_config.TextColumn("آخر شراء"),
+    "last_vendor": st.column_config.TextColumn("المورد"),
+    "status": st.column_config.TextColumn("الحالة"),
+    "partner_skus": st.column_config.TextColumn("noon SKUs"),
+}
+search = ("name", "default_code", "barcode", "partner_skus", "last_vendor", "brand")
+
+if open_ == "active":
+    ui.report_table(active.sort_values("units_sold", ascending=False),
+                    ["name", "default_code", "brand", "qty_on_hand", "units_sold", "daily_rate", "days_of_cover",
+                     "cost", "stock_value", "status"], cfg, "inventory_active", "كل المنتجات النشطة", search)
+elif open_ == "value":
+    t = active[active["stock_value"] > 0].sort_values("stock_value", ascending=False)
+    t = t.assign(share=t["stock_value"] / t["stock_value"].sum())
+    ui.report_table(t, ["name", "default_code", "qty_on_hand", "cost", "cost_basis", "stock_value", "share",
+                        "daily_rate", "days_of_cover", "last_purchase_date"],
+                    cfg, "inventory_stock_value", "💰 قيمة المخزون لكل منتج (الكمية × آخر سعر شراء)", search)
+elif open_ in ("reorder", "oos"):
+    t = (reorder if open_ == "reorder" else oos).copy()
+    t["order_value"] = t["reorder_qty"] * t["cost"]
+    by_vendor = st.toggle("ترتيب حسب المورد", value=True, key=f"vendor_{open_}")
+    t = t.sort_values(["last_vendor", "reorder_qty"], ascending=[True, False], na_position="last") if by_vendor \
+        else t.sort_values("reorder_qty", ascending=False)
+    st.caption(f"إجمالي قيمة الطلب المقترح: **{t['order_value'].sum():,.0f} SAR** · "
+               f"عدد الموردين: {t['last_vendor'].nunique()}")
+    title = "🟠 قايمة الطلب — منتجات محتاجة تتطلب دلوقتي" if open_ == "reorder" \
+        else "🔴 منتجات خلصانة وعليها طلب"
+    ui.report_table(t, ["last_vendor", "name", "default_code", "qty_on_hand", "daily_rate", "days_of_cover",
+                        "reorder_qty", "cost", "order_value", "last_purchase_date", "partner_skus"],
+                    cfg, f"inventory_{open_}", title, search)
+elif open_ == "dead":
+    ui.report_table(dead.sort_values("stock_value", ascending=False),
+                    ["name", "default_code", "qty_on_hand", "cost", "stock_value", "last_purchase_date",
+                     "last_vendor"], cfg, "inventory_dead_stock",
+                    f"⚪ مخزون راكد — مالوش مبيعات آخر {window} يوم", search)
+
+st.divider()
 st.plotly_chart(px.bar(active["status"].value_counts().reset_index(), x="status", y="count",
-                       color="status", text_auto=True,
+                       color="status", text_auto=True, title="SKUs by stock status",
                        color_discrete_map={"OK": "#1e9e5a", "Reorder now": "#f2a900", "Out of stock": "#d64545",
                                            "Overstock": "#8e44ad", "No sales": "#9aa0a6"})
                 .update_layout(height=280, showlegend=False), width="stretch")
-
-status = st.multiselect("Status", ["Reorder now", "Out of stock", "OK", "Overstock", "No sales"],
-                        default=["Reorder now", "Out of stock"])
-q = st.text_input("🔍 Search name / code").strip()
-view = active[active["status"].isin(status)] if status else active
-if q:
-    view = view[view["name"].str.contains(q, case=False, regex=False, na=False)
-                | view["default_code"].astype(str).str.contains(q, regex=False)
-                | view["barcode"].astype(str).str.contains(q, regex=False)]
-view = view.assign(days_of_cover=view["days_of_cover"].replace(np.inf, np.nan)) \
-    .sort_values(["reorder_qty", "daily_rate"], ascending=False)
-cols = ["name", "default_code", "barcode", "brand", "qty_on_hand", "units_sold", "daily_rate",
-        "days_of_cover", "forecast_qty", "reorder_qty", "cost", "cost_basis", "last_purchase_date", "last_vendor",
-        "stock_value", "status", "partner_skus"]
-st.dataframe(view[cols], hide_index=True, width="stretch", height=520, column_config={
-    "daily_rate": st.column_config.NumberColumn("units/day", format="%.2f"),
-    "days_of_cover": st.column_config.NumberColumn("days of cover", format="%.0f"),
-    "forecast_qty": st.column_config.NumberColumn(f"forecast {horizon}d", format="%.0f"),
-    "reorder_qty": st.column_config.NumberColumn("suggested order", format="%.0f"),
-    "stock_value": st.column_config.NumberColumn(format="%.0f"),
-    "cost": st.column_config.NumberColumn("cost (ex VAT)", format="%.2f"),
-    "cost_basis": st.column_config.TextColumn("cost from"),
-    "last_purchase_date": st.column_config.TextColumn("last purchase"),
-    "last_vendor": st.column_config.TextColumn("vendor"),
-    "units_sold": st.column_config.NumberColumn(f"sold last {window}d", format="%.0f")})
-st.download_button("⬇️ Download reorder list (CSV)",
-                   view[cols].to_csv(index=False).encode("utf-8-sig"), "reorder_list.csv")
 st.caption("Units of bundles (e.g. SKU…X2) are converted to single pieces before forecasting. "
            "Noon FBN stock is not in Odoo, so Express items show your own warehouse stock only.")

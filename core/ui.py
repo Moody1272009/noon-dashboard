@@ -71,6 +71,53 @@ def require_login():
     st.stop()
 
 
+def card_buttons(cards, key, default=None):
+    """A row of KPI boxes that work as buttons. cards = [(id, label, value, color)].
+    Clicking a box opens its report below the row; clicking it again closes it. Returns the open id."""
+    state = f"{key}_open"
+    if state not in st.session_state:
+        st.session_state[state] = default
+    css = []
+    for cid, _, _, color in cards:
+        active = st.session_state[state] == cid
+        css.append(f"""
+        .st-key-{key}_{cid} button {{
+            width:100%; min-height:92px; border-radius:10px; text-align:left; justify-content:flex-start;
+            background:{'#fff8e1' if active else '#fff'}; border:{'2px solid ' + color if active else '1px solid #e6e6e6'};
+            box-shadow:0 1px 4px rgba(0,0,0,.05); padding:10px 16px; }}
+        .st-key-{key}_{cid} button:hover {{ border-color:{color}; background:#fffdf5; }}
+        .st-key-{key}_{cid} button p {{ font-size:14px; color:#555; margin:0; line-height:1.35; text-align:left; }}
+        .st-key-{key}_{cid} button p strong {{ font-size:26px; color:{color}; font-weight:700; }}""")
+    st.markdown(f"<style>{''.join(css)}</style>", unsafe_allow_html=True)
+    cols = st.columns(len(cards))
+    for col, (cid, label, value, _) in zip(cols, cards):
+        arrow = "▾" if st.session_state[state] == cid else "▸"
+        if col.button(f"{label} {arrow}  \n**{value}**", key=f"{key}_{cid}", width="stretch"):
+            st.session_state[state] = None if st.session_state[state] == cid else cid
+            st.rerun()
+    st.caption("اضغط على أي مربع عشان تفتح التقرير بتاعه تحت، واضغط عليه تاني عشان تقفله.")
+    return st.session_state[state]
+
+
+def report_table(df, columns, column_config, filename, title, search_cols=("name",), height=480):
+    """Report shown under the boxes: title, search, table and Excel download."""
+    import io
+    st.markdown(f"#### {title}  ·  {len(df):,}")
+    q = st.text_input("🔍 بحث بالاسم أو الكود", key=f"q_{filename}").strip()
+    if q:
+        mask = pd.Series(False, index=df.index)
+        for c in search_cols:
+            if c in df:
+                mask |= df[c].astype(str).str.contains(q, case=False, regex=False, na=False)
+        df = df[mask]
+    st.dataframe(df[columns], hide_index=True, width="stretch", height=min(height, 40 + 35 * max(len(df), 1)),
+                 column_config=column_config)
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as w:
+        df[columns].to_excel(w, index=False, sheet_name="Report")
+    st.download_button("⬇️ تحميل Excel", buf.getvalue(), f"{filename}.xlsx", key=f"dl_{filename}")
+
+
 def money(x):
     return "—" if pd.isna(x) else f"{x:,.0f}"
 

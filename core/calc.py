@@ -226,6 +226,7 @@ def pricing_table(items, target_margin):
     g["target_price"] = base / (denom_bep - target_margin / (1 + t))
     g["margin_now"] = g["profit"] / (g["sales"] / (1 + t))
     g["gap"] = g["avg_price"] - g["target_price"]
+    g["profit_per_unit"] = g["profit"] / g["units"]
     g.loc[g["cost"].isna() | (g["cost"] <= 0), ["break_even_price", "target_price", "gap", "margin_now"]] = np.nan
     return g
 
