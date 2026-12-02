@@ -52,13 +52,14 @@ class Odoo:
 
     def fetch_products(self, progress=None):
         fields = list(FIELDS)
+        # noon SKU field on the product: the configured one, else auto-detect (e.g. noon_internal_ref)
+        available = self.call("product.product", "fields_get", attributes=["type"]) or {}
+        if self.noon_field not in available:
+            self.noon_field = next((f for f in ["noon_internal_ref", "x_studio_noon_internal_reference",
+                                                "x_noon_internal_reference", "x_noon_sku"] if f in available), None)
         if self.noon_field:
-            available = self.call("product.product", "fields_get", attributes=["type"])
-            if self.noon_field in available:
-                fields.append(self.noon_field)
-            else:
-                self.noon_field = None
-        domain = [["sale_ok", "=", True]]
+            fields.append(self.noon_field)
+        domain = []
         total = self.call("product.product", "search_count", domain)
         rows, offset, page = [], 0, 500
         while offset < total:
@@ -89,7 +90,9 @@ class Odoo:
                                order="purchase_date desc, id desc"):
                 pid = r["product_id"][0] if r.get("product_id") else None
                 if pid and pid not in latest:
-                    latest[pid] = r
+                    latest[pid] = dict(r)
+                elif pid and not latest[pid].get("noon_internal_ref") and r.get("noon_internal_ref"):
+                    latest[pid]["noon_internal_ref"] = r["noon_internal_ref"]  # keep any known noon SKU
             offset += page
         return latest
 
