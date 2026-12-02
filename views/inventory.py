@@ -8,7 +8,7 @@ ui.setup("Inventory & Forecast", "📦")
 
 items, products, tx = calc.get_items()
 if products.empty:
-    st.info("مفيش منتجات من Odoo لسه — اعمل Sync من صفحة **Upload & Odoo**.")
+    st.info("مفيش منتجات من Odoo لسه — اعمل Sync من صفحة **Upload and Odoo**.")
     st.stop()
 ui.need_data(items)
 

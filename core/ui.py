@@ -105,5 +105,5 @@ def filters(items, key="f"):
 
 def need_data(items):
     if items is None or items.empty:
-        st.info("مفيش داتا لسه — ارفع ملف Sales و Transaction View من صفحة **Upload & Odoo**.")
+        st.info("مفيش داتا لسه — ارفع ملف Sales و Transaction View من صفحة **Upload and Odoo**.")
         st.stop()
