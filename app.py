@@ -38,7 +38,7 @@ miss = sold["cost_missing"].mean() * 100 if len(sold) else 0
 if est > 1:
     warn.append(f"{est:.0f}% of items are not in the Transaction View yet — their fees are estimated.")
 if miss > 0:
-    warn.append(f"{miss:.0f}% of sold units have no cost from Odoo (profit overstated) — fix in **Upload & Odoo → SKU mapping**.")
+    warn.append(f"{miss:.0f}% of sold units have no cost in Odoo (profit overstated) — fix in **Upload & Odoo → SKU mapping**.")
 if lost:
     warn.append(f"{lost:.1f}% of orders were cancelled / not delivered / returned.")
 for w in warn:
@@ -123,7 +123,8 @@ st.subheader("📦 SKU performance")
 sku = f.groupby(["partner_sku", "fulfillment"]).agg(
     product=("product_name", "first"), brand=("brand", "first"), units=("units", "sum"),
     sales=("sales", "sum"), fees=("fees_ex_vat", "sum"), cost=("cost", "sum"), profit=("profit", "sum"),
-    net=("net_sales", "sum"), cost_missing=("cost_missing", "max")).reset_index()
+    net=("net_sales", "sum"), cost_missing=("cost_missing", "max"),
+    cost_from=("cost_basis", "first")).reset_index()
 sku["margin %"] = sku["profit"] / sku["net"].replace(0, pd.NA) * 100
 sku = sku.sort_values("sales", ascending=False).drop(columns="net")
 only_loss = st.toggle("Show loss-making SKUs only")

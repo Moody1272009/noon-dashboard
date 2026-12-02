@@ -48,13 +48,18 @@ if q:
 view = view.assign(days_of_cover=view["days_of_cover"].replace(np.inf, np.nan)) \
     .sort_values(["reorder_qty", "daily_rate"], ascending=False)
 cols = ["name", "default_code", "barcode", "brand", "qty_on_hand", "units_sold", "daily_rate",
-        "days_of_cover", "forecast_qty", "reorder_qty", "cost", "stock_value", "status", "partner_skus"]
+        "days_of_cover", "forecast_qty", "reorder_qty", "cost", "cost_basis", "last_purchase_date", "last_vendor",
+        "stock_value", "status", "partner_skus"]
 st.dataframe(view[cols], hide_index=True, width="stretch", height=520, column_config={
     "daily_rate": st.column_config.NumberColumn("units/day", format="%.2f"),
     "days_of_cover": st.column_config.NumberColumn("days of cover", format="%.0f"),
     "forecast_qty": st.column_config.NumberColumn(f"forecast {horizon}d", format="%.0f"),
     "reorder_qty": st.column_config.NumberColumn("suggested order", format="%.0f"),
     "stock_value": st.column_config.NumberColumn(format="%.0f"),
+    "cost": st.column_config.NumberColumn("cost (ex VAT)", format="%.2f"),
+    "cost_basis": st.column_config.TextColumn("cost from"),
+    "last_purchase_date": st.column_config.TextColumn("last purchase"),
+    "last_vendor": st.column_config.TextColumn("vendor"),
     "units_sold": st.column_config.NumberColumn(f"sold last {window}d", format="%.0f")})
 st.download_button("⬇️ Download reorder list (CSV)",
                    view[cols].to_csv(index=False).encode("utf-8-sig"), "reorder_list.csv")

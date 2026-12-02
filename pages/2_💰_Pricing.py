@@ -34,10 +34,11 @@ elif view == "Below break-even":
     t = t[t["avg_price"] < t["break_even_price"]]
 t = t.sort_values("units", ascending=False)
 
-cols = ["partner_sku", "product", "brand", "fulfillment", "units", "cost", "avg_price", "referral_rate",
+cols = ["partner_sku", "product", "brand", "fulfillment", "units", "cost", "cost_basis", "avg_price", "referral_rate",
         "fixed_fee", "margin_now", "break_even_price", "target_price", "gap"]
 st.dataframe(t[cols], hide_index=True, width="stretch", height=560, column_config={
-    "cost": st.column_config.NumberColumn("cost (Odoo)", format="%.2f"),
+    "cost": st.column_config.NumberColumn("cost (ex VAT)", format="%.2f"),
+    "cost_basis": st.column_config.TextColumn("cost from"),
     "avg_price": st.column_config.NumberColumn("current price", format="%.2f"),
     "referral_rate": st.column_config.NumberColumn("referral %", format="percent"),
     "fixed_fee": st.column_config.NumberColumn("fulfil+ship /unit", format="%.2f"),

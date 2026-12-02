@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 
 import pandas as pd
 import streamlit as st
-from sqlalchemy import URL, create_engine, text
+from sqlalchemy import URL, create_engine, inspect, text
 
 
 def _secret(key, default=None):
@@ -85,6 +85,16 @@ def _init(engine):
     with engine.begin() as con:
         for s in stmts:
             con.execute(text(s))
+    # columns added after the first release (databases created earlier get them here)
+    new_cols = {"products": {"last_purchase_price": "DOUBLE PRECISION", "last_purchase_date": "TEXT",
+                             "last_vendor": "TEXT", "last_po": "TEXT"}}
+    insp = inspect(engine)
+    with engine.begin() as con:
+        for table, cols in new_cols.items():
+            have = {c["name"] for c in insp.get_columns(table)}
+            for col, typ in cols.items():
+                if col not in have:
+                    con.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {typ}"))
 
 
 def now():

@@ -63,6 +63,33 @@ def match_products(skus, products, sku_map):
     return pd.DataFrame(out, columns=["partner_sku", "odoo_id", "pack_qty", "match_type"])
 
 
+# ---------------------------------------------------------------- cost source
+COST_SOURCES = {"last_purchase": "آخر سعر شراء (تقرير Last Purchase Price)", "odoo_cost": "Cost المسجلة في Odoo"}
+
+
+def cost_source():
+    return db.get_setting("cost_source", "last_purchase")
+
+
+def apply_cost(products, source=None):
+    """Adds eff_cost (ex VAT) and cost_basis. Last purchase price first; Odoo cost as fallback."""
+    p = products.copy()
+    if p.empty:
+        p["eff_cost"], p["cost_basis"] = [], []
+        return p
+    source = source or cost_source()
+    odoo_cost = pd.to_numeric(p["cost"], errors="coerce")
+    if source == "last_purchase" and "last_purchase_price" in p:
+        last = pd.to_numeric(p["last_purchase_price"], errors="coerce")
+        use_last = last > 0
+        p["eff_cost"] = np.where(use_last, last, odoo_cost)
+        p["cost_basis"] = np.where(use_last, "Last purchase", np.where(odoo_cost > 0, "Odoo cost (no purchase)", "Missing"))
+    else:
+        p["eff_cost"] = odoo_cost
+        p["cost_basis"] = np.where(odoo_cost > 0, "Odoo cost", "Missing")
+    return p
+
+
 # ---------------------------------------------------------------- data loading
 @st.cache_data(ttl=300, show_spinner=False)
 def load_all(_version):
@@ -77,7 +104,7 @@ def data_version():
     """Changes whenever data changes, so the cache refreshes after uploads / syncs."""
     v = db.read("SELECT (SELECT COUNT(*) FROM uploads) AS u, (SELECT MAX(id) FROM uploads) AS m, "
                 "(SELECT COUNT(*) FROM sku_map) AS s")
-    return f"{v.iloc[0].tolist()}|{db.get_setting('odoo_last_sync', '')}"
+    return f"{v.iloc[0].tolist()}|{db.get_setting('odoo_last_sync', '')}|{cost_source()}"
 
 
 def _damaged(x):
@@ -144,12 +171,13 @@ def build_items(sales, tx, products, sku_map):
     # 4) cost & tax from Odoo
     m = match_products(s["partner_sku"], products, sku_map)
     s = s.merge(m, on="partner_sku", how="left")
-    p = products.set_index("odoo_id")
+    p = apply_cost(products).set_index("odoo_id")
     s["product_name"] = s["odoo_id"].map(p["name"]) if len(p) else None
     tx_titles = tx.dropna(subset=["partner_sku", "title"]).drop_duplicates("partner_sku") \
         .set_index("partner_sku")["title"]
     s["product_name"] = s["product_name"].fillna(s["partner_sku"].map(tx_titles)).fillna(s["partner_sku"])
-    s["unit_cost"] = s["odoo_id"].map(p["cost"]) if len(p) else np.nan
+    s["unit_cost"] = s["odoo_id"].map(p["eff_cost"]) if len(p) else np.nan
+    s["cost_basis"] = s["odoo_id"].map(p["cost_basis"]).fillna("Missing") if len(p) else "Missing"
     s["tax_rate"] = (s["odoo_id"].map(p["tax_rate"]) if len(p) else np.nan)
     s["tax_rate"] = s["tax_rate"].fillna(DEFAULT_TAX)
     s["pack_qty"] = s["pack_qty"].fillna(1).astype(int)
@@ -184,6 +212,7 @@ def pricing_table(items, target_margin):
         referral=("referral", "sum"), sales=("sales", "sum"),
         other_fees=("fees", "sum"), unit_cost=("unit_cost", "first"),
         pack_qty=("pack_qty", "first"), tax_rate=("tax_rate", "first"),
+        cost_basis=("cost_basis", "first"),
         profit=("profit", "sum"),
     ).reset_index()
     g["referral_rate"] = (-g["referral"] / g["sales"]).clip(0, 0.5)
@@ -211,7 +240,12 @@ def stock_forecast(items, products, window_days, horizon_days, lead_days, safety
     v = recent.groupby("odoo_id").agg(units_sold=("base_units", "sum"),
                                       partner_skus=("partner_sku", lambda x: ", ".join(sorted(set(x)))),
                                       brand=("brand", "first"))
-    df = products.set_index("odoo_id")[["name", "default_code", "barcode", "qty_on_hand", "cost"]].join(v, how="left")
+    pc = apply_cost(products)
+    for c in ["last_purchase_date", "last_vendor"]:
+        if c not in pc:
+            pc[c] = None
+    df = pc.set_index("odoo_id")[["name", "default_code", "barcode", "qty_on_hand", "eff_cost", "cost_basis",
+                                  "last_purchase_date", "last_vendor"]].rename(columns={"eff_cost": "cost"}).join(v, how="left")
     df["units_sold"] = df["units_sold"].fillna(0)
     df["daily_rate"] = df["units_sold"] / window_days
     df["forecast_qty"] = np.ceil(df["daily_rate"] * horizon_days)

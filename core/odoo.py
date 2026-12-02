@@ -74,6 +74,25 @@ class Odoo:
                 taxes[t["id"]] = t["amount"] / 100 if t["amount_type"] == "percent" else 0
         return rows, taxes
 
+    def fetch_last_purchase(self):
+        """Latest row per product from the custom 'Last Purchase Price' report (purchase.last.price.report)."""
+        model = "purchase.last.price.report"
+        try:
+            total = self.call(model, "search_count", [])
+        except xmlrpc.client.Fault:
+            return {}  # report module not installed on this database
+        fields = ["product_id", "purchase_price", "purchase_date", "vendor_id",
+                  "purchase_order_id", "noon_internal_ref"]
+        latest, offset, page = {}, 0, 1000
+        while offset < total:
+            for r in self.call(model, "search_read", [], fields=fields, offset=offset, limit=page,
+                               order="purchase_date desc, id desc"):
+                pid = r["product_id"][0] if r.get("product_id") else None
+                if pid and pid not in latest:
+                    latest[pid] = r
+            offset += page
+        return latest
+
 
 def _str(v):
     return None if v in (False, None, "") else str(v).strip()
@@ -82,22 +101,28 @@ def _str(v):
 def sync_products(progress=None):
     o = Odoo()
     rows, taxes = o.fetch_products(progress)
+    last = o.fetch_last_purchase()
     df = pd.DataFrame([{
         "odoo_id": r["id"],
         "default_code": _str(r.get("default_code")),
         "barcode": _str(r.get("barcode")),
-        "noon_ref": _str(r.get(o.noon_field)) if o.noon_field else None,
+        "noon_ref": (_str(r.get(o.noon_field)) if o.noon_field else None)
+        or _str(last.get(r["id"], {}).get("noon_internal_ref")),
         "name": r.get("name"),
         "cost": float(r.get("standard_price") or 0),
         "qty_on_hand": float(r.get("qty_available") or 0),
         "list_price": float(r.get("list_price") or 0),
         "tax_rate": max([taxes.get(t, 0) for t in (r.get("taxes_id") or [])] or [0.0]),
         "category": r["categ_id"][1] if r.get("categ_id") else None,
+        "last_purchase_price": float(last[r["id"]]["purchase_price"] or 0) if r["id"] in last else None,
+        "last_purchase_date": _str(last[r["id"]]["purchase_date"])[:10] if r["id"] in last else None,
+        "last_vendor": last[r["id"]]["vendor_id"][1] if r["id"] in last and last[r["id"]].get("vendor_id") else None,
+        "last_po": last[r["id"]]["purchase_order_id"][1] if r["id"] in last and last[r["id"]].get("purchase_order_id") else None,
         "synced_at": db.now(),
     } for r in rows])
     db.replace_table(df, "products")
     db.set_setting("odoo_last_sync", db.now())
-    return len(df), o.version
+    return len(df), o.version, int(df["last_purchase_price"].notna().sum())
 
 
 def test_connection():

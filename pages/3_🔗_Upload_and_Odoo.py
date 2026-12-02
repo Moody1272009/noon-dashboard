@@ -44,11 +44,28 @@ with tab_odoo:
         if y.button("🔄 Sync products, cost & stock now", type="primary"):
             bar = st.progress(0.0, "Reading products from Odoo…")
             try:
-                n, ver = odoo.sync_products(lambda p: bar.progress(p, "Reading products from Odoo…"))
+                n, ver, n_last = odoo.sync_products(lambda p: bar.progress(p, "Reading products from Odoo…"))
                 st.cache_data.clear()
-                st.success(f"Synced {n:,} products from Odoo {ver}.")
+                st.success(f"Synced {n:,} products from Odoo {ver} — {n_last:,} have a last purchase price.")
             except Exception as e:
                 st.error(f"Sync failed: {e}")
+
+    st.divider()
+    st.markdown("#### 💲 مصدر التكلفة في حساب الربح")
+    cur = calc.cost_source()
+    opts = list(calc.COST_SOURCES)
+    choice = st.radio("Cost source", opts, index=opts.index(cur) if cur in opts else 0,
+                      format_func=calc.COST_SOURCES.get, label_visibility="collapsed")
+    st.caption("آخر سعر شراء بيتاخد من تقرير Last Purchase Price (بدون ضريبة). "
+               "لو المنتج مالوش شراء، بيتاخد الـ Cost المسجلة في Odoo.")
+    if choice != cur:
+        db.set_setting("cost_source", choice)
+        st.cache_data.clear()
+        st.success("اتحفظ ✓")
+    prod = db.read("SELECT * FROM products")
+    if len(prod):
+        basis = calc.apply_cost(prod)["cost_basis"].value_counts()
+        st.caption(" · ".join(f"{k}: {v:,}" for k, v in basis.items()))
 
     with st.expander("No Odoo access yet? Import an Odoo product export instead"):
         st.caption("Excel exported from Odoo with columns: Internal Reference, Noon Internal Reference (optional), "
