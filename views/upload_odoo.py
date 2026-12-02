@@ -13,10 +13,17 @@ with tab_up:
     st.markdown("ارفع **Sales report** و **Transaction View** و **FBN live inventory** من نون (xlsx أو csv). "
                 "التطبيق بيعرف كل ملف لوحده. ملف المخزون بيتحفظ بتاريخه، وصفحة Inventory بتستخدم آخر ملف. "
                 "الملفات بتتحفظ، ولو رفعت نفس الملف تاني مش هيتكرر. حالة الأوردر بتتحدث من آخر ملف.")
-    cur_start = calc.data_start().date()
-    new_start = st.date_input("📅 تاريخ بداية البيانات (أي مبيعات قبله بتتجاهل في كل الصفحات)", cur_start)
-    if new_start != cur_start:
-        db.set_setting("data_start", new_start.isoformat())
+    cur_start = calc.data_start()
+    use_start = st.toggle("📅 تجاهل المبيعات قبل تاريخ معيّن", value=cur_start is not None,
+                          help="مقفول = كل ملفات المبيعات المرفوعة بتتحسب، مهما كان تاريخها.")
+    if use_start:
+        picked = st.date_input("تاريخ البداية", cur_start.date() if cur_start is not None else None)
+        if picked and (cur_start is None or picked != cur_start.date()):
+            db.set_setting("data_start", picked.isoformat())
+            st.cache_data.clear()
+            st.rerun()
+    elif cur_start is not None:
+        db.set_setting("data_start", "")
         st.cache_data.clear()
         st.rerun()
     files = st.file_uploader("noon files", type=["xlsx", "csv"], accept_multiple_files=True)

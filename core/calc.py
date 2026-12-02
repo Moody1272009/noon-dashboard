@@ -196,18 +196,18 @@ def build_items(sales, tx, products, sku_map):
     return s
 
 
-DEFAULT_START = "2026-10-01"
-
-
 def data_start():
-    return pd.Timestamp(db.get_setting("data_start", DEFAULT_START))
+    """Optional start date (settings key data_start). None = use all uploaded sales."""
+    v = db.get_setting("data_start", "")
+    return pd.Timestamp(v) if v else None
 
 
 def get_items():
     sales, tx, products, sku_map = load_all(data_version())
     items = build_items(sales, tx, products, sku_map)
-    if not items.empty:
-        items = items[items["order_date"] >= data_start()]
+    start = data_start()
+    if start is not None and not items.empty:
+        items = items[items["order_date"] >= start]
     return items, products, tx
 
 
