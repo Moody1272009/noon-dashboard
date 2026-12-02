@@ -8,7 +8,7 @@ import streamlit as st
 # modules in memory. Reload our own modules when their files change (or on the first run
 # after an update) so pages never call functions the old in-memory copy does not have.
 _ROOT = os.path.dirname(os.path.abspath(__file__))
-for _name in ["core.db", "core.ingest", "core.odoo", "core.calc", "core.ui"]:
+for _name in ["core.db", "core.noon_fees", "core.ingest", "core.odoo", "core.calc", "core.ui"]:
     _mod = sys.modules.get(_name)
     if _mod is None:
         continue

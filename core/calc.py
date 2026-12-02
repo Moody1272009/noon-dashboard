@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from core import db
+from core import db, noon_fees
 
 FEE_COLS = ["referral", "fulfillment_fee", "shipping_credit", "other_fees", "subsidies", "others"]
 FEE_VAT = 0.15  # noon fees and subsidies are reported including 15% VAT
@@ -277,6 +277,18 @@ def fee_history(items):
     return out
 
 
+def sku_dimensions():
+    """Size tier and chargeable weight (max of actual and volumetric kg) per SKU from the latest stock file."""
+    stock, _ = latest_noon_stock()
+    if stock.empty or "size_tier" not in stock:
+        return pd.DataFrame(columns=["noon_sku", "partner_sku", "size_tier", "chg_weight"])
+    stock = stock.copy()
+    stock["chg_weight"] = stock[["weight", "volumetric_weight"]].apply(pd.to_numeric, errors="coerce").max(axis=1)
+    return stock.dropna(subset=["size_tier"]).groupby("noon_sku").agg(
+        partner_sku=("partner_sku", "first"), size_tier=("size_tier", "first"),
+        chg_weight=("chg_weight", "max")).reset_index()
+
+
 def daily_pricing(daily, items, products, sku_map, target_margin):
     """Price review for a daily sales export kept in memory only. Fees come from each SKU's history."""
     d = daily.copy()
@@ -289,24 +301,22 @@ def daily_pricing(daily, items, products, sku_map, target_margin):
         units=("units", "sum"), avg_price=("offer_price", "mean"), sales=("offer_price", "sum"),
         min_price=("offer_price", "min"), max_price=("offer_price", "max")).reset_index()
 
-    hist = fee_history(items) if len(items) else {}
-    rate, fixed, src = [], [], []
+    # size tier + chargeable weight per SKU from the latest noon stock file
+    dims = sku_dimensions()
+    by_noon = dims.set_index("noon_sku") if len(dims) else None
+    by_partner = dims.drop_duplicates("partner_sku").set_index("partner_sku") if len(dims) else None
+    tiers, weights, from_file = [], [], []
     for r in g.itertuples():
-        found = None
-        for name, key in [("sku", (r.partner_sku, r.fulfillment)), ("category", (r.family, r.fulfillment)),
-                          ("channel", r.fulfillment)]:
-            t = hist.get(name)
-            if t is not None and key in t.index and pd.notna(t.loc[key, "fixed_unit"]):
-                found = (t.loc[key, "rate"], t.loc[key, "fixed_unit"],
-                         {"sku": "فعلي (تاريخ المنتج)", "category": "تقديري (متوسط القسم)",
-                          "channel": "تقديري (متوسط القناة)"}[name])
-                break
-        if found is None:
-            a = hist.get("all", (0.11, 10.0))
-            found = (a[0], a[1], "تقديري (متوسط عام)")
-        rate.append(found[0]); fixed.append(found[1]); src.append(found[2])
-    g["referral_rate"], g["fixed_fee"], g["fee_source"] = rate, fixed, src
-
+        row = None
+        if by_noon is not None and r.noon_sku in by_noon.index:
+            row = by_noon.loc[r.noon_sku]
+        elif by_partner is not None and r.partner_sku in by_partner.index:
+            row = by_partner.loc[r.partner_sku]
+        if row is not None and pd.notna(row["size_tier"]):
+            tiers.append(row["size_tier"]); weights.append(row["chg_weight"]); from_file.append(True)
+        else:
+            tiers.append(noon_fees.DEFAULT_TIER); weights.append(noon_fees.DEFAULT_WEIGHT); from_file.append(False)
+    g["size_tier"], g["chg_weight"], g["dims_from_file"] = tiers, weights, from_file
     m = match_products(g["partner_sku"], products, sku_map)
     g = g.merge(m, on="partner_sku", how="left")
     p = apply_cost(products).set_index("odoo_id") if len(products) else None
@@ -320,13 +330,23 @@ def daily_pricing(daily, items, products, sku_map, target_margin):
     g["product"] = g["odoo_id"].map(names).fillna(g["partner_sku"].map(hist_names)).fillna(g["partner_sku"])
     g["cost"] = g["unit_cost"] * g["pack_qty"]
 
-    t, r, F, C = g["tax_rate"], g["referral_rate"], g["fixed_fee"], g["cost"]
-    g["profit_per_unit"] = g["avg_price"] / (1 + t) - (r * g["avg_price"] + F) / (1 + FEE_VAT) - C
+    # noon fee schedule (ex VAT) at the average selling price
+    f = [noon_fees.fees(r.family, r.avg_price, r.size_tier, r.chg_weight) for r in g.itertuples()]
+    g["referral_fee"] = [x[0] for x in f]
+    g["outbound_fee"] = [x[1] for x in f]
+    g["fee_total"] = [x[2] for x in f]
+    g["fee_source"] = [("Health & Nutrition 20%" if "flat" in x[3] else "جدول نون FBN")
+                       + ("" if ok or "flat" in x[3] else " · مقاس افتراضي") for x, ok in zip(f, g["dims_from_file"])]
+    g["referral_rate"] = g["fee_total"] / g["avg_price"]          # effective fee % of price
+    g["fixed_fee"] = g["outbound_fee"]
+
+    t, C = g["tax_rate"], g["cost"]
+    g["profit_per_unit"] = g["avg_price"] / (1 + t) - g["fee_total"] - C
     g["profit"] = g["profit_per_unit"] * g["units"]
-    denom_bep = 1 / (1 + t) - r / (1 + FEE_VAT)
-    base = C + F / (1 + FEE_VAT)
-    g["break_even_price"] = base / denom_bep
-    g["target_price"] = base / (denom_bep - target_margin / (1 + t))
+    g["break_even_price"] = [noon_fees.price_for_margin(r.cost, r.family, r.size_tier, r.chg_weight, r.tax_rate, 0)
+                             for r in g.itertuples()]
+    g["target_price"] = [noon_fees.price_for_margin(r.cost, r.family, r.size_tier, r.chg_weight, r.tax_rate,
+                                                    target_margin) for r in g.itertuples()]
     g["margin_now"] = g["profit_per_unit"] / (g["avg_price"] / (1 + t))
     g["gap"] = g["avg_price"] - g["target_price"]
     g.loc[C.isna() | (C <= 0), ["break_even_price", "target_price", "gap", "margin_now", "profit_per_unit",

@@ -105,7 +105,9 @@ def _init(engine):
             con.execute(text(s))
     # columns added after the first release (databases created earlier get them here)
     new_cols = {"products": {"last_purchase_price": "DOUBLE PRECISION", "last_purchase_date": "TEXT",
-                             "last_vendor": "TEXT", "last_po": "TEXT"}}
+                             "last_vendor": "TEXT", "last_po": "TEXT"},
+                "noon_stock": {"weight": "DOUBLE PRECISION", "volumetric_weight": "DOUBLE PRECISION",
+                               "size_tier": "TEXT"}}
     insp = inspect(engine)
     with engine.begin() as con:
         for table, cols in new_cols.items():

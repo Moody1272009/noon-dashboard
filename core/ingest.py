@@ -117,6 +117,9 @@ def load_noon_stock(df, upload_id):
         "inventory_type": df["inventory_type"].str.strip().str.lower(),
         "reason_code": df.get("reason_code"),
         "qty": _num(df["qty"]),
+        "weight": pd.to_numeric(df.get("weight"), errors="coerce"),
+        "volumetric_weight": pd.to_numeric(df.get("volumetric_weight"), errors="coerce"),
+        "size_tier": df.get("classification_code"),
         "upload_id": upload_id,
     })
     raw = df.fillna("").astype(str).agg("|".join, axis=1)

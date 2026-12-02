@@ -45,9 +45,12 @@ if daily_mode:
     if tbl.empty:
         st.info("مفيش قطع مباعة في الملف ده (كله ملغي).")
         st.stop()
-    est = (tbl.loc[tbl["fee_source"] != "فعلي (تاريخ المنتج)", "units"].sum() / tbl["units"].sum())
-    st.caption(f"الرسوم: نسبة العمولة ورسوم الشحن/التخزين من تاريخ كل منتج في الشهور المحفوظة. "
-               f"{est:.0%} من القطع رسومها تقديرية (منتجات مالهاش تاريخ) — شوف عمود ‘مصدر الرسوم’.")
+    default_dims = tbl["fee_source"].str.contains("افتراضي").sum()
+    st.caption("الرسوم من **جدول رسوم نون FBN** (من 10 سبتمبر 2026، بدون ضريبة): العمولة حسب الفئة والسعر "
+               "(أقل عمولة 1 ريال) + رسوم الشحن حسب المقاس والوزن من **آخر ملف مخزون**. "
+               "**Health & Nutrition: 20% ثابتة** شاملة العمولة والشحن. مطبّق مؤقتًا على كل القنوات."
+               + (f" · {default_dims} منتج مش موجود في ملف المخزون، اتحسب بمقاس افتراضي (Standard parcel ≤0.25 كجم)."
+                  if default_dims else ""))
     profit_est = tbl["profit"].sum()
     st.caption(f"الربح المتوقع لمبيعات الملف ده (بعد الرسوم والتكلفة، بدون ضريبة): **{profit_est:,.0f} SAR**")
 else:
@@ -64,6 +67,11 @@ else:
         "which you reclaim). Margin = profit ÷ sales ex-VAT.")
 
 tbl["match"] = tbl["match_type"].map(calc.MATCH_LABELS).fillna("مش مربوط")
+if daily_mode:
+    cfg_override = {"referral_rate": st.column_config.NumberColumn("الرسوم % من السعر", format="percent"),
+                    "fixed_fee": st.column_config.NumberColumn("شحن /قطعة (بدون ضريبة)", format="%.2f")}
+else:
+    cfg_override = {}
 below_be = tbl["avg_price"] < tbl["break_even_price"]
 below_t = tbl["gap"] < 0
 no_cost = tbl["cost"].isna() | (tbl["cost"] <= 0)
@@ -73,7 +81,7 @@ open_ = ui.card_buttons([
     ("target", f"Below {target:.0%} target", f"{int(below_t.sum()):,}", "#f2a900"),
     ("nocost", "No Odoo cost", f"{int(no_cost.sum()):,}", "#8e44ad"),
 ], key="price" if not daily_mode else "pricedaily")
-extra = ["fee_source"] if daily_mode else []
+extra = ["fee_total", "fee_source", "size_tier", "chg_weight"] if daily_mode else []
 
 money2 = lambda label: st.column_config.NumberColumn(label, format="%.2f")  # noqa: E731
 cfg = {
@@ -93,10 +101,14 @@ cfg = {
     "sales": st.column_config.NumberColumn("المبيعات", format="%.0f"),
     "fee_source": st.column_config.TextColumn("مصدر الرسوم"),
     "match": st.column_config.TextColumn("ربط من"),
+    "fee_total": money2("رسوم نون /قطعة (بدون ضريبة)"),
+    "size_tier": st.column_config.TextColumn("المقاس"),
+    "chg_weight": st.column_config.NumberColumn("الوزن كجم", format="%.3f"),
     "pack_qty": st.column_config.NumberColumn("قطع/باكدج", format="%g"),
     "min_price": money2("أقل سعر"),
     "max_price": money2("أعلى سعر"),
 }
+cfg.update(cfg_override)
 search = ("partner_sku", "product", "brand")
 if open_ == "all":
     ui.report_table(tbl.sort_values("units", ascending=False),
