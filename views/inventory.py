@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 import plotly.express as px
 import streamlit as st
 
@@ -25,9 +26,17 @@ with st.sidebar:
     lead = st.number_input("Days to get stock into noon", 0, 90, 7)
     safety = st.number_input("Safety stock (days)", 0, 60, 7)
 
+days = calc.stock_days()
+if len(days) > 1:
+    snapshot = st.sidebar.selectbox("Stock day (upload date)", days, index=0)
+    stock, snapshot = calc.latest_noon_stock(snapshot)
 df, start, end = calc.noon_stock_forecast(items, products, stock, channels, window, horizon, lead, safety)
-st.caption(f"مخزون نون (FBN) حسب آخر ملف: **{snapshot}** · سرعة البيع من {', '.join(channels)} "
-           f"من {start:%d %b} لـ {end:%d %b %Y}")
+st.caption(f"مخزون نون (FBN) بتاريخ رفع الملف: **{snapshot}** · سرعة البيع من {', '.join(channels)} "
+           f"من {start:%d %b} لـ {end:%d %b %Y} ({(end - start).days + 1} يوم فيهم مبيعات مرفوعة)")
+gap = (pd.Timestamp(snapshot) - end).days
+if gap > 1:
+    st.warning(f"المبيعات المرفوعة لحد **{end:%d %b %Y}** والمخزون بتاريخ **{snapshot}** (فرق {gap} يوم). "
+               "سرعة البيع محسوبة من آخر أيام فيها مبيعات — ارفع مبيعات الفترة الناقصة عشان الحساب يبقى أدق.")
 
 df["days_of_cover"] = df["days_of_cover"].replace(np.inf, np.nan)
 active = df[(df["saleable"] > 0) | (df["units_sold"] > 0) | (df["inbound"] > 0)]
@@ -54,7 +63,7 @@ cfg = {
     "unsellable": num("غير قابل للبيع"),
     "unsellable_reasons": st.column_config.TextColumn("السبب"),
     "warehouses": num("عدد المخازن"),
-    "units_sold": num(f"مباع آخر {window} يوم"),
+    "units_sold": num(f"مباع ({(end - start).days + 1} يوم)"),
     "daily_rate": num("بيع/يوم", "%.2f"),
     "days_of_cover": num("أيام متبقية"),
     "forecast_qty": num(f"توقع {horizon} يوم"),
@@ -96,7 +105,7 @@ elif open_ == "dead":
     ui.report_table(dead.sort_values("stock_value", ascending=False),
                     ["partner_sku", "title", "brand", "saleable", "warehouses", "cost", "stock_value",
                      "last_purchase_date"],
-                    cfg, "noon_dead_stock", f"⚪ مخزون راكد في نون — مالوش مبيعات آخر {window} يوم", search)
+                    cfg, "noon_dead_stock", f"⚪ مخزون راكد في نون — مالوش مبيعات من {start:%d %b} لـ {end:%d %b}", search)
 elif open_ == "bad":
     ui.report_table(bad.sort_values("unsellable", ascending=False),
                     ["partner_sku", "title", "brand", "unsellable", "unsellable_reasons", "saleable", "cost",

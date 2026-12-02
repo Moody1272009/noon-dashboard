@@ -196,9 +196,19 @@ def build_items(sales, tx, products, sku_map):
     return s
 
 
+DEFAULT_START = "2026-10-01"
+
+
+def data_start():
+    return pd.Timestamp(db.get_setting("data_start", DEFAULT_START))
+
+
 def get_items():
     sales, tx, products, sku_map = load_all(data_version())
-    return build_items(sales, tx, products, sku_map), products, tx
+    items = build_items(sales, tx, products, sku_map)
+    if not items.empty:
+        items = items[items["order_date"] >= data_start()]
+    return items, products, tx
 
 
 # ---------------------------------------------------------------- pricing
@@ -236,11 +246,18 @@ SELLABLE = {"saleable"}
 INBOUND = {"in_transit", "inbound_ps", "inbound"}
 
 
-def latest_noon_stock():
-    snap = db.read("SELECT MAX(snapshot_at) AS s FROM noon_stock").iloc[0, 0]
-    if not snap:
+def stock_days():
+    return db.read("SELECT DISTINCT substr(snapshot_at, 1, 10) AS d FROM noon_stock ORDER BY d DESC")["d"].tolist()
+
+
+def latest_noon_stock(day=None):
+    """Stock of one upload day (latest by default); if that day has several uploads, the last one."""
+    day = day or (stock_days() or [None])[0]
+    if not day:
         return pd.DataFrame(), None
-    return db.read("SELECT * FROM noon_stock WHERE snapshot_at = :s", s=snap), snap
+    df = db.read("SELECT * FROM noon_stock WHERE substr(snapshot_at, 1, 10) = :d", d=day)
+    df = df[df["upload_id"] == df["upload_id"].max()]
+    return df, day
 
 
 def noon_stock_forecast(items, products, stock, channels, window_days, horizon_days, lead_days, safety_days):
@@ -262,7 +279,8 @@ def noon_stock_forecast(items, products, stock, channels, window_days, horizon_d
 
     # sales velocity from the channels that ship from noon's warehouses
     end = items["order_date"].max()
-    start = end - pd.Timedelta(days=window_days - 1)
+    start = max(end - pd.Timedelta(days=window_days - 1), items["order_date"].min())
+    days_used = (end - start).days + 1  # never divide by days that have no uploaded sales
     recent = items[(items["units"] > 0) & (items["order_date"] >= start) & items["fulfillment"].isin(channels)]
     by_noon = recent.groupby("noon_sku")["units"].sum()
     by_partner = recent.groupby("partner_sku")["units"].sum()
@@ -295,7 +313,7 @@ def noon_stock_forecast(items, products, stock, channels, window_days, horizon_d
     df["cost"] = pd.to_numeric(df["cost"], errors="coerce") * df["pack_qty"]
     df["cost_basis"] = df["cost_basis"].fillna("Missing")
 
-    df["daily_rate"] = df["units_sold"] / window_days
+    df["daily_rate"] = df["units_sold"] / days_used
     df["forecast_qty"] = np.ceil(df["daily_rate"] * horizon_days)
     df["days_of_cover"] = np.where(df["daily_rate"] > 0, df["saleable"] / df["daily_rate"], np.inf)
     need = df["daily_rate"] * (lead_days + horizon_days + safety_days)

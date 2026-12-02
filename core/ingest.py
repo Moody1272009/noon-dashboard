@@ -100,11 +100,10 @@ def load_transactions(df, upload_id):
 
 
 def load_noon_stock(df, upload_id):
-    snap = pd.to_datetime(df.get("inventory_snapshot_at"), format="%Y-%m-%d, %H:%M:%S", errors="coerce")
-    if snap.isna().all():
-        snap = pd.Series(pd.Timestamp.now(tz="Asia/Riyadh").tz_localize(None), index=df.index)
+    # The stock snapshot belongs to the day the file is uploaded (Riyadh time).
+    day = pd.Timestamp.now(tz="Asia/Riyadh").strftime("%Y-%m-%d")
     out = pd.DataFrame({
-        "snapshot_at": snap.dt.strftime("%Y-%m-%d %H:%M"),
+        "snapshot_at": day,
         "partner_sku": df["partner_sku"].map(_clean_sku),
         "noon_sku": df["sku"].str.strip(),
         "title": df.get("title"),
@@ -117,7 +116,9 @@ def load_noon_stock(df, upload_id):
         "upload_id": upload_id,
     })
     raw = df.fillna("").astype(str).agg("|".join, axis=1)
-    out["row_hash"] = [db.row_hash([r, o]) for r, o in zip(raw, raw.groupby(raw).cumcount())]
+    out["row_hash"] = [db.row_hash([day, r, o]) for r, o in zip(raw, raw.groupby(raw).cumcount())]
+    # one snapshot per day: a later upload on the same day replaces the earlier one
+    db.execute("DELETE FROM noon_stock WHERE substr(snapshot_at, 1, 10) = :d", d=day)
     return db.upsert(out, "noon_stock", "row_hash")
 
 
