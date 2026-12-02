@@ -17,7 +17,43 @@ def setup(title, icon="🟡"):
       .block-container{padding-top:1.5rem}
     </style>""", unsafe_allow_html=True)
     require_login()
+    check_database()
     st.title(f"{icon} {title}")
+
+
+def check_database():
+    """Stop with a clear Arabic message (never showing the password) if the database is unreachable."""
+    try:
+        db.get_engine()
+        return
+    except Exception as e:  # sqlalchemy OperationalError and friends
+        msg = str(getattr(e, "orig", e)).lower()
+    st.error("❌ التطبيق مش قادر يتصل بقاعدة البيانات (Supabase).")
+    if "password authentication failed" in msg:
+        st.markdown(
+            "**اسم المستخدم أو الباسورد في `DATABASE_URL` غلط.** راجع الآتي:\n"
+            "- اسم المستخدم لازم يكون `postgres.<project-ref>` مش `postgres` بس "
+            "(لما تستخدم Session pooler).\n"
+            "- شيل `[YOUR-DATABASE-PASSWORD]` بالأقواس وحط الباسورد مكانها.\n"
+            "- لو الباسورد فيه رموز زي `@ # / : % ?` اعمل Reset لباسورد حروف وأرقام بس.")
+    elif "tenant or user not found" in msg:
+        st.markdown("**اسم المستخدم أو الـ region في الرابط مش مطابق لمشروع Supabase.** "
+                    "انسخ الرابط تاني من Supabase → Connect → Session pooler.")
+    elif "could not translate host name" in msg or "name or service not known" in msg:
+        st.markdown("**عنوان السيرفر في `DATABASE_URL` غلط.** انسخ الرابط تاني من Supabase.")
+    elif "timeout" in msg or "refused" in msg or "could not connect" in msg or "network is unreachable" in msg:
+        st.markdown("**السيرفر مش بيرد.** لو مشروع Supabase واقف (Paused) شغّله من الـ Dashboard، "
+                    "واستخدم رابط **Session pooler** مش Direct connection.")
+    elif "invalid dsn" in msg or "invalid connection option" in msg or "invalid literal" in msg:
+        st.markdown("**شكل `DATABASE_URL` مش صحيح.** المفروض يبقى:\n\n"
+                    "`postgresql://postgres.<project-ref>:PASSWORD@aws-...pooler.supabase.com:5432/postgres`")
+    else:
+        st.markdown("راجع قيمة `DATABASE_URL` في Secrets، والتفاصيل الكاملة في **Manage app → Logs**.")
+    st.caption("عدّل القيمة من Manage app → ⋮ → Settings → Secrets، وبعد الحفظ اعمل Refresh للصفحة.")
+    get_engine_clear = getattr(db.get_engine, "clear", None)
+    if get_engine_clear:
+        get_engine_clear()
+    st.stop()
 
 
 def require_login():
