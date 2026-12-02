@@ -22,14 +22,26 @@ def _secret(key, default=None):
 
 
 @st.cache_resource
-def get_engine():
+def _engine():
     url = _secret("DATABASE_URL")
     if url:
-        engine = create_engine(parse_db_url(url.strip()), pool_pre_ping=True, pool_size=3, max_overflow=2)
-    else:
-        engine = create_engine("sqlite:///noon_local.db")
-    _init(engine)
+        return create_engine(parse_db_url(url.strip()), pool_pre_ping=True, pool_size=3, max_overflow=2)
+    return create_engine("sqlite:///noon_local.db")
+
+
+_schema_ready = False  # reset whenever this module is (re)loaded, so new tables/columns get created
+
+
+def get_engine():
+    global _schema_ready
+    engine = _engine()
+    if not _schema_ready:
+        _init(engine)
+        _schema_ready = True
     return engine
+
+
+get_engine.clear = _engine.clear  # used by ui.check_database after a failed connection
 
 
 def parse_db_url(raw):
