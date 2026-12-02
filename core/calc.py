@@ -232,30 +232,80 @@ def pricing_table(items, target_margin):
 
 
 # ---------------------------------------------------------------- stock forecast
-def stock_forecast(items, products, window_days, horizon_days, lead_days, safety_days):
-    sold = items[(items["units"] > 0) & items["odoo_id"].notna()].copy()
+SELLABLE = {"saleable"}
+INBOUND = {"in_transit", "inbound_ps", "inbound"}
+
+
+def latest_noon_stock():
+    snap = db.read("SELECT MAX(snapshot_at) AS s FROM noon_stock").iloc[0, 0]
+    if not snap:
+        return pd.DataFrame(), None
+    return db.read("SELECT * FROM noon_stock WHERE snapshot_at = :s", s=snap), snap
+
+
+def noon_stock_forecast(items, products, stock, channels, window_days, horizon_days, lead_days, safety_days):
+    """One row per noon SKU from the latest noon (FBN) inventory file. Odoo quantities are not used;
+    Odoo only supplies the last purchase price (stock value) and last vendor."""
+    st_ = stock.copy()
+    st_["bucket"] = np.select([st_["inventory_type"].isin(SELLABLE), st_["inventory_type"].isin(INBOUND)],
+                              ["saleable", "inbound"], "unsellable")
+    piv = st_.pivot_table(index="noon_sku", columns="bucket", values="qty", aggfunc="sum", fill_value=0)
+    for c in ["saleable", "inbound", "unsellable"]:
+        if c not in piv:
+            piv[c] = 0.0
+    info = st_.groupby("noon_sku").agg(
+        partner_sku=("partner_sku", "first"), title=("title", "first"), brand=("brand", "first"),
+        family=("family", "first"),
+        warehouses=("warehouse_code", lambda x: x[st_.loc[x.index, "bucket"].eq("saleable")].nunique()),
+        unsellable_reasons=("inventory_type", lambda x: ", ".join(sorted(set(x) - SELLABLE - INBOUND))))
+    df = info.join(piv[["saleable", "inbound", "unsellable"]])
+
+    # sales velocity from the channels that ship from noon's warehouses
     end = items["order_date"].max()
     start = end - pd.Timedelta(days=window_days - 1)
-    recent = sold[sold["order_date"] >= start]
-    recent["base_units"] = recent["units"] * recent["pack_qty"]
-    v = recent.groupby("odoo_id").agg(units_sold=("base_units", "sum"),
-                                      partner_skus=("partner_sku", lambda x: ", ".join(sorted(set(x)))),
-                                      brand=("brand", "first"))
+    recent = items[(items["units"] > 0) & (items["order_date"] >= start) & items["fulfillment"].isin(channels)]
+    by_noon = recent.groupby("noon_sku")["units"].sum()
+    by_partner = recent.groupby("partner_sku")["units"].sum()
+    df["units_sold"] = df.index.map(by_noon)
+    df["units_sold"] = df["units_sold"].fillna(df["partner_sku"].map(by_partner)).fillna(0)
+    # SKUs that sold but have no row in the stock file are out of stock at noon
+    missing = set(by_noon.index) - set(df.index)
+    if missing:
+        names = recent.drop_duplicates("noon_sku").set_index("noon_sku")
+        extra = pd.DataFrame({
+            "partner_sku": names.loc[list(missing), "partner_sku"],
+            "title": names.loc[list(missing), "product_name"], "brand": names.loc[list(missing), "brand"],
+            "family": names.loc[list(missing), "family"], "warehouses": 0, "unsellable_reasons": "",
+            "saleable": 0.0, "inbound": 0.0, "unsellable": 0.0, "units_sold": by_noon.loc[list(missing)]})
+        df = pd.concat([df, extra])
+
+    # cost: last purchase price from Odoo (x pieces per noon unit)
+    m = match_products(df["partner_sku"], products, db.read("SELECT * FROM sku_map")) if len(products) else \
+        pd.DataFrame(columns=["partner_sku", "odoo_id", "pack_qty", "match_type"])
     pc = apply_cost(products)
     for c in ["last_purchase_date", "last_vendor"]:
         if c not in pc:
             pc[c] = None
-    df = pc.set_index("odoo_id")[["name", "default_code", "barcode", "qty_on_hand", "eff_cost", "cost_basis",
-                                  "last_purchase_date", "last_vendor"]].rename(columns={"eff_cost": "cost"}).join(v, how="left")
-    df["units_sold"] = df["units_sold"].fillna(0)
+    pc = pc.set_index("odoo_id") if len(pc) else pc
+    df = df.reset_index().rename(columns={"index": "noon_sku"}).merge(m, on="partner_sku", how="left")
+    df["pack_qty"] = df["pack_qty"].fillna(1)
+    for src, dst in [("eff_cost", "cost"), ("cost_basis", "cost_basis"),
+                     ("last_purchase_date", "last_purchase_date"), ("last_vendor", "last_vendor")]:
+        df[dst] = df["odoo_id"].map(pc[src]) if len(pc) else None
+    df["cost"] = pd.to_numeric(df["cost"], errors="coerce") * df["pack_qty"]
+    df["cost_basis"] = df["cost_basis"].fillna("Missing")
+
     df["daily_rate"] = df["units_sold"] / window_days
     df["forecast_qty"] = np.ceil(df["daily_rate"] * horizon_days)
-    df["days_of_cover"] = np.where(df["daily_rate"] > 0, df["qty_on_hand"] / df["daily_rate"], np.inf)
+    df["days_of_cover"] = np.where(df["daily_rate"] > 0, df["saleable"] / df["daily_rate"], np.inf)
     need = df["daily_rate"] * (lead_days + horizon_days + safety_days)
-    df["reorder_qty"] = np.ceil(np.maximum(need - df["qty_on_hand"].clip(lower=0), 0))
-    df["stock_value"] = df["qty_on_hand"].clip(lower=0) * df["cost"]
+    df["send_qty"] = np.ceil(np.maximum(need - df["saleable"] - df["inbound"], 0))
+    df["stock_value"] = df["saleable"] * df["cost"]
+    df["unsellable_value"] = df["unsellable"] * df["cost"]
     df["status"] = np.select(
-        [df["qty_on_hand"] <= 0, df["days_of_cover"] <= lead_days + safety_days, df["days_of_cover"] > 120],
-        ["Out of stock", "Reorder now", "Overstock"], "OK")
-    df.loc[(df["daily_rate"] == 0) & (df["qty_on_hand"] > 0), "status"] = "No sales"
-    return df.reset_index(), start, end
+        [(df["saleable"] <= 0) & (df["daily_rate"] > 0),
+         (df["daily_rate"] > 0) & (df["days_of_cover"] <= lead_days + safety_days),
+         (df["saleable"] > 0) & (df["daily_rate"] == 0),
+         df["days_of_cover"] > 120],
+        ["Out of stock", "Send now", "No sales", "Overstock"], "OK")
+    return df, start, end

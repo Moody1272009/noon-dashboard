@@ -7,6 +7,7 @@ from core import db
 
 SALES_COLS = {"item_nr", "partner_sku", "status", "offer_price", "fulfillment_model", "order_timestamp"}
 TX_COLS = {"Item Nr", "Order Nr", "Transaction Type", "Net Proceeds", "Total"}
+STOCK_COLS = {"partner_sku", "sku", "qty", "inventory_type", "warehouse_code"}
 
 FULFILLMENT_NAMES = {
     "fulfilled by noon (fbn)": "Express",
@@ -32,6 +33,8 @@ def detect_kind(df):
         return "sales"
     if TX_COLS <= cols:
         return "transactions"
+    if STOCK_COLS <= cols:
+        return "noon_stock"
     return None
 
 
@@ -96,12 +99,35 @@ def load_transactions(df, upload_id):
     return db.upsert(out, "transactions", "row_hash")
 
 
+def load_noon_stock(df, upload_id):
+    snap = pd.to_datetime(df.get("inventory_snapshot_at"), format="%Y-%m-%d, %H:%M:%S", errors="coerce")
+    if snap.isna().all():
+        snap = pd.Series(pd.Timestamp.now(tz="Asia/Riyadh").tz_localize(None), index=df.index)
+    out = pd.DataFrame({
+        "snapshot_at": snap.dt.strftime("%Y-%m-%d %H:%M"),
+        "partner_sku": df["partner_sku"].map(_clean_sku),
+        "noon_sku": df["sku"].str.strip(),
+        "title": df.get("title"),
+        "brand": df.get("brand"),
+        "family": df.get("family"),
+        "warehouse_code": df["warehouse_code"],
+        "inventory_type": df["inventory_type"].str.strip().str.lower(),
+        "reason_code": df.get("reason_code"),
+        "qty": _num(df["qty"]),
+        "upload_id": upload_id,
+    })
+    raw = df.fillna("").astype(str).agg("|".join, axis=1)
+    out["row_hash"] = [db.row_hash([r, o]) for r, o in zip(raw, raw.groupby(raw).cumcount())]
+    return db.upsert(out, "noon_stock", "row_hash")
+
+
 def ingest(name, content):
     df = read_file(name, content)
     df.columns = [str(c).strip() for c in df.columns]
     kind = detect_kind(df)
     if kind is None:
-        raise ValueError("الملف ده مش Sales report ولا Transaction View من نون — راجع الأعمدة.")
+        raise ValueError("الملف ده مش Sales report ولا Transaction View ولا Inventory من نون — راجع الأعمدة.")
     upload_id = db.save_upload(kind, name, content, len(df))
-    n = load_sales(df, upload_id) if kind == "sales" else load_transactions(df, upload_id)
+    loader = {"sales": load_sales, "transactions": load_transactions, "noon_stock": load_noon_stock}[kind]
+    n = loader(df, upload_id)
     return kind, n

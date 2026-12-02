@@ -10,7 +10,8 @@ tab_up, tab_odoo, tab_map, tab_files = st.tabs(
 
 # ---------------------------------------------------------------- upload
 with tab_up:
-    st.markdown("ارفع **Sales report** و **Transaction View** من نون (xlsx أو csv). "
+    st.markdown("ارفع **Sales report** و **Transaction View** و **FBN live inventory** من نون (xlsx أو csv). "
+                "التطبيق بيعرف كل ملف لوحده. ملف المخزون بيتحفظ بتاريخه، وصفحة Inventory بتستخدم آخر ملف. "
                 "الملفات بتتحفظ، ولو رفعت نفس الملف تاني مش هيتكرر. حالة الأوردر بتتحدث من آخر ملف.")
     files = st.file_uploader("noon files", type=["xlsx", "csv"], accept_multiple_files=True)
     if files and st.button("Save to database", type="primary"):

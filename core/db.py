@@ -76,6 +76,10 @@ def _init(engine):
             odoo_id INTEGER PRIMARY KEY, default_code TEXT, barcode TEXT, noon_ref TEXT, name TEXT,
             cost DOUBLE PRECISION, qty_on_hand DOUBLE PRECISION, list_price DOUBLE PRECISION,
             tax_rate DOUBLE PRECISION, category TEXT, synced_at TEXT)""",
+        """CREATE TABLE IF NOT EXISTS noon_stock (
+            row_hash TEXT PRIMARY KEY, snapshot_at TEXT, partner_sku TEXT, noon_sku TEXT, title TEXT,
+            brand TEXT, family TEXT, warehouse_code TEXT, inventory_type TEXT, reason_code TEXT,
+            qty DOUBLE PRECISION, upload_id INTEGER)""",
         """CREATE TABLE IF NOT EXISTS sku_map (
             partner_sku TEXT PRIMARY KEY, odoo_ref TEXT, pack_qty INTEGER)""",
         "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)",
@@ -146,7 +150,7 @@ def replace_table(df, table):
 
 def delete_upload(upload_id):
     with get_engine().begin() as con:
-        for t in ("sales", "transactions"):
+        for t in ("sales", "transactions", "noon_stock"):
             con.execute(text(f"DELETE FROM {t} WHERE upload_id = :i"), dict(i=upload_id))
         con.execute(text("DELETE FROM uploads WHERE id = :i"), dict(i=upload_id))
 
