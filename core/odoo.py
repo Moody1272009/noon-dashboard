@@ -71,9 +71,25 @@ class Odoo:
         tax_ids = sorted({t for r in rows for t in (r.get("taxes_id") or [])})
         taxes = {}
         if tax_ids:
-            for t in self.call("account.tax", "read", tax_ids, fields=["amount", "amount_type"]):
+            # A product carries the sale taxes of every company in the database (e.g. 0% for Wadi Enaya and
+            # 15% for another company). Keep only the taxes of the company that sells on noon.
+            company = self.company_id()
+            for t in self.call("account.tax", "read", tax_ids, fields=["amount", "amount_type", "company_id"]):
+                if company and t.get("company_id") and t["company_id"][0] != company:
+                    continue
                 taxes[t["id"]] = t["amount"] / 100 if t["amount_type"] == "percent" else 0
         return rows, taxes
+
+    def company_id(self):
+        """ODOO_COMPANY_ID if set, else the API user's current company."""
+        if self.ctx.get("allowed_company_ids"):
+            return self.ctx["allowed_company_ids"][0]
+        try:
+            u = self.models.execute_kw(self.db, self.uid, self.key, "res.users", "read", [[self.uid]],
+                                       {"fields": ["company_id"]})
+            return u[0]["company_id"][0] if u and u[0].get("company_id") else None
+        except Exception:
+            return None
 
     def fetch_last_purchase(self):
         """Latest row per product from the custom 'Last Purchase Price' report (purchase.last.price.report)."""
@@ -128,7 +144,7 @@ def sync_products(progress=None):
         "cost": float(r.get("standard_price") or 0),
         "qty_on_hand": float(r.get("qty_available") or 0),
         "list_price": float(r.get("list_price") or 0),
-        "tax_rate": max([taxes.get(t, 0) for t in (r.get("taxes_id") or [])] or [0.0]),
+        "tax_rate": (max([taxes[t] for t in r["taxes_id"] if t in taxes] or [None]) if r.get("taxes_id") else 0.0),
         "category": r["categ_id"][1] if r.get("categ_id") else None,
         "last_purchase_price": float(last[r["id"]]["purchase_price"] or 0) if r["id"] in last else None,
         "last_purchase_date": _str(last[r["id"]]["purchase_date"])[:10] if r["id"] in last else None,
