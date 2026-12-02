@@ -5,11 +5,13 @@ local SQLite file (handy for running on your own computer).
 """
 import hashlib
 import os
+import re
+from urllib.parse import unquote
 from datetime import datetime, timezone
 
 import pandas as pd
 import streamlit as st
-from sqlalchemy import create_engine, text
+from sqlalchemy import URL, create_engine, text
 
 
 def _secret(key, default=None):
@@ -23,15 +25,28 @@ def _secret(key, default=None):
 def get_engine():
     url = _secret("DATABASE_URL")
     if url:
-        if url.startswith("postgres://"):
-            url = url.replace("postgres://", "postgresql+psycopg2://", 1)
-        elif url.startswith("postgresql://"):
-            url = url.replace("postgresql://", "postgresql+psycopg2://", 1)
-        engine = create_engine(url, pool_pre_ping=True, pool_size=3, max_overflow=2)
+        engine = create_engine(parse_db_url(url.strip()), pool_pre_ping=True, pool_size=3, max_overflow=2)
     else:
         engine = create_engine("sqlite:///noon_local.db")
     _init(engine)
     return engine
+
+
+def parse_db_url(raw):
+    """Build a SQLAlchemy URL from a Postgres URI even when the password contains @ # / : % etc.
+    The host is taken after the LAST '@', so special characters in the password need no escaping."""
+    _, _, rest = raw.partition("://")
+    cred, _, hostpart = rest.rpartition("@")
+    user, _, password = cred.partition(":")
+    hostport, _, dbname = hostpart.partition("/")
+    dbname, _, query = dbname.partition("?")
+    host, _, port = hostport.rpartition(":") if ":" in hostport else (hostport, "", "")
+    if re.search(r"%[0-9A-Fa-f]{2}", password):  # already URL-encoded
+        password = unquote(password)
+    return URL.create("postgresql+psycopg2", username=unquote(user), password=password,
+                      host=host, port=int(port) if port.isdigit() else None,
+                      database=dbname or "postgres",
+                      query=dict(p.split("=", 1) for p in query.split("&") if "=" in p))
 
 
 def is_postgres():
