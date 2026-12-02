@@ -1,24 +1,67 @@
 import pandas as pd
 import streamlit as st
 
-from core import calc, ui
+from core import calc, ingest, ui
 
 ui.setup("Price Review", "💰")
 
 items, products, tx = calc.get_items()
-ui.need_data(items)
-f = ui.filters(items, "price")
 
-target = st.sidebar.slider("Target profit margin %", 0, 40, 15) / 100
-tbl = calc.pricing_table(f, target)
-if tbl.empty:
-    st.info("No sold units in this selection.")
-    st.stop()
+mode = st.radio("مصدر البيانات", ["📅 ملف المبيعات اليومي", "📊 الشهور المحفوظة"], horizontal=True,
+                label_visibility="collapsed")
+daily_mode = mode.startswith("📅")
+fname = "daily" if daily_mode else "monthly"
 
-st.markdown(
-    "Uses each SKU's **actual** noon referral % and fulfilment/shipping fee per unit from your Transaction "
-    "View, the **last purchase price from Odoo**, and VAT (15% on taxable items; fees always carry 15% VAT, which you reclaim). "
-    "Margin = profit ÷ sales ex-VAT.")
+if daily_mode:
+    target = st.sidebar.slider("Target profit margin %", 0, 40, 15) / 100
+    up = st.file_uploader("ارفع ملف المبيعات اليومي من نون (sales_export … csv / xlsx)", type=["csv", "xlsx"],
+                          key="daily_file")
+    st.caption("🔒 الملف ده بيتحلل في الذاكرة بس — **مش بيتحفظ** في قاعدة البيانات ومش بيأثر على باقي الصفحات. "
+               "بيختفي لما تقفل الصفحة أو تعمل Refresh.")
+    if up is None:
+        st.info("ارفع ملف اليوم عشان تظهر التقارير.")
+        st.stop()
+    try:
+        raw = ingest.read_file(up.name, up.getvalue())
+        raw.columns = [str(c).strip() for c in raw.columns]
+        if ingest.detect_kind(raw) != "sales":
+            st.error("الملف ده مش ملف مبيعات من نون (لازم يكون فيه item_nr و partner_sku و offer_price و status).")
+            st.stop()
+        daily = ingest.sales_frame(raw)
+    except Exception as e:  # show the reason instead of a crash
+        st.error(f"مش قادر أقرا الملف: {e}")
+        st.stop()
+    daily["order_ts"] = pd.to_datetime(daily["order_ts"], errors="coerce")
+    models = sorted(daily["fulfillment"].dropna().unique())
+    sel = st.sidebar.multiselect("Fulfillment", models, default=models, key="daily_fm")
+    daily = daily[daily["fulfillment"].isin(sel)]
+    lost = daily["status"].isin(calc.LOST_STATUSES)
+    d0, d1 = daily["order_ts"].min(), daily["order_ts"].max()
+    st.markdown(f"**{up.name}** · أوردرات من {d0:%d %b %Y %H:%M} لـ {d1:%d %b %Y %H:%M} · "
+                f"{len(daily):,} قطعة · ملغي/مرتجع {int(lost.sum()):,} · "
+                f"مبيعات {daily.loc[~lost, 'offer_price'].sum():,.0f} SAR")
+    sku_map = calc.db.read("SELECT * FROM sku_map")
+    tbl = calc.daily_pricing(daily, items, products, sku_map, target)
+    if tbl.empty:
+        st.info("مفيش قطع مباعة في الملف ده (كله ملغي).")
+        st.stop()
+    est = (tbl.loc[tbl["fee_source"] != "فعلي (تاريخ المنتج)", "units"].sum() / tbl["units"].sum())
+    st.caption(f"الرسوم: نسبة العمولة ورسوم الشحن/التخزين من تاريخ كل منتج في الشهور المحفوظة. "
+               f"{est:.0%} من القطع رسومها تقديرية (منتجات مالهاش تاريخ) — شوف عمود ‘مصدر الرسوم’.")
+    profit_est = tbl["profit"].sum()
+    st.caption(f"الربح المتوقع لمبيعات الملف ده (بعد الرسوم والتكلفة، بدون ضريبة): **{profit_est:,.0f} SAR**")
+else:
+    ui.need_data(items)
+    f = ui.filters(items, "price")
+    target = st.sidebar.slider("Target profit margin %", 0, 40, 15) / 100
+    tbl = calc.pricing_table(f, target)
+    if tbl.empty:
+        st.info("No sold units in this selection.")
+        st.stop()
+    st.markdown(
+        "Uses each SKU's **actual** noon referral % and fulfilment/shipping fee per unit from your Transaction "
+        "View, the **last purchase price from Odoo**, and VAT (15% on taxable items; fees always carry 15% VAT, "
+        "which you reclaim). Margin = profit ÷ sales ex-VAT.")
 
 below_be = tbl["avg_price"] < tbl["break_even_price"]
 below_t = tbl["gap"] < 0
@@ -28,7 +71,8 @@ open_ = ui.card_buttons([
     ("be", "Selling below break-even", f"{int(below_be.sum()):,}", "#d64545"),
     ("target", f"Below {target:.0%} target", f"{int(below_t.sum()):,}", "#f2a900"),
     ("nocost", "No Odoo cost", f"{int(no_cost.sum()):,}", "#8e44ad"),
-], key="price")
+], key="price" if not daily_mode else "pricedaily")
+extra = ["fee_source"] if daily_mode else []
 
 money2 = lambda label: st.column_config.NumberColumn(label, format="%.2f")  # noqa: E731
 cfg = {
@@ -46,27 +90,30 @@ cfg = {
     "profit_per_unit": money2("الربح/الخسارة للقطعة"),
     "profit": st.column_config.NumberColumn("الربح/الخسارة الإجمالي", format="%.0f"),
     "sales": st.column_config.NumberColumn("المبيعات", format="%.0f"),
+    "fee_source": st.column_config.TextColumn("مصدر الرسوم"),
+    "min_price": money2("أقل سعر"),
+    "max_price": money2("أعلى سعر"),
 }
 search = ("partner_sku", "product", "brand")
 if open_ == "all":
     ui.report_table(tbl.sort_values("units", ascending=False),
                     ["partner_sku", "product", "brand", "fulfillment", "units", "avg_price", "cost", "cost_basis",
-                     "break_even_price", "target_price", "margin_now"],
-                    cfg, "price_all_skus", "كل المنتجات المباعة", search)
+                     "break_even_price", "target_price", "margin_now"] + extra,
+                    cfg, f"price_{fname}_all_skus", "كل المنتجات المباعة", search)
 elif open_ == "be":
     ui.report_table(tbl[below_be].sort_values("profit"),
                     ["partner_sku", "product", "brand", "fulfillment", "units", "avg_price", "break_even_price",
-                     "cost", "referral_rate", "fixed_fee", "profit_per_unit", "profit"],
-                    cfg, "price_below_break_even", "🔴 منتجات بتتباع تحت سعر التعادل (بتخسر)", search)
+                     "cost", "referral_rate", "fixed_fee", "profit_per_unit", "profit"] + extra,
+                    cfg, f"price_{fname}_below_break_even", "🔴 منتجات بتتباع تحت سعر التعادل (بتخسر)", search)
 elif open_ == "target":
     t = tbl[below_t].assign(increase=lambda d: d["target_price"] - d["avg_price"]).sort_values("units", ascending=False)
     ui.report_table(t, ["partner_sku", "product", "brand", "fulfillment", "units", "avg_price", "margin_now",
-                        "target_price", "increase", "cost", "referral_rate", "fixed_fee"],
-                    cfg, "price_below_target", f"🟠 منتجات هامشها أقل من {target:.0%}", search)
+                        "target_price", "increase", "cost", "referral_rate", "fixed_fee"] + extra,
+                    cfg, f"price_{fname}_below_target", f"🟠 منتجات هامشها أقل من {target:.0%}", search)
 elif open_ == "nocost":
     ui.report_table(tbl[no_cost].sort_values("sales", ascending=False),
                     ["partner_sku", "product", "brand", "fulfillment", "units", "sales", "avg_price"],
-                    cfg, "price_no_cost", "🟣 منتجات مالهاش تكلفة في Odoo", search)
+                    cfg, f"price_{fname}_no_cost", "🟣 منتجات مالهاش تكلفة في Odoo", search)
     st.caption("اربطها بالـ Internal Reference أو الباركود من صفحة **Upload and Odoo → SKU mapping**.")
 
 st.divider()

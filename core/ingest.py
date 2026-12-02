@@ -48,7 +48,8 @@ def _num(s):
     return pd.to_numeric(s, errors="coerce").fillna(0.0)
 
 
-def load_sales(df, upload_id):
+def sales_frame(df, upload_id=None):
+    """noon Sales report / daily sales export -> clean frame (no database)."""
     out = pd.DataFrame({
         "item_nr": df["item_nr"].str.strip(),
         "order_nr": df["item_nr"].str.strip().str.rsplit("-", n=1).str[0],
@@ -65,8 +66,11 @@ def load_sales(df, upload_id):
         if "delivered_timestamp" in df else None,
         "upload_id": upload_id,
     })
-    out = out[out["item_nr"].notna()]
-    return db.upsert(out, "sales", "item_nr")
+    return out[out["item_nr"].notna()]
+
+
+def load_sales(df, upload_id):
+    return db.upsert(sales_frame(df, upload_id), "sales", "item_nr")
 
 
 def load_transactions(df, upload_id):

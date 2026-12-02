@@ -241,6 +241,87 @@ def pricing_table(items, target_margin):
     return g
 
 
+# ---------------------------------------------------------------- daily file (not stored)
+LOST_STATUSES = {"Cancelled", "Could Not Be Delivered", "CIR"}
+
+
+def fee_history(items):
+    """Actual noon fee profile per SKU+channel from settled monthly transactions:
+    referral rate (share of price) and fixed fee per unit (fulfilment/shipping/other - subsidies), incl VAT."""
+    h = items[items["has_tx"] & ~items["estimated"] & (items["net_proceeds"] > 0)].copy()
+    if h.empty:
+        return {}
+    h["fixed"] = -(h["fulfillment_fee"] + h["shipping_credit"] + h["other_fees"] + h["subsidies"] + h["others"])
+    out = {}
+    for keys, name in [(["partner_sku", "fulfillment"], "sku"), (["family", "fulfillment"], "category"),
+                       (["fulfillment"], "channel")]:
+        g = h.groupby(keys).agg(ref=("referral", "sum"), sales=("net_proceeds", "sum"),
+                                fixed=("fixed", "sum"), n=("units", "sum"))
+        g["rate"] = (-g["ref"] / g["sales"]).clip(0, 0.5)
+        g["fixed_unit"] = g["fixed"] / g["n"].replace(0, np.nan)
+        out[name] = g[["rate", "fixed_unit"]]
+    tot = h[["referral", "net_proceeds", "fixed", "units"]].sum()
+    out["all"] = (float(np.clip(-tot["referral"] / tot["net_proceeds"], 0, 0.5)), float(tot["fixed"] / tot["units"]))
+    return out
+
+
+def daily_pricing(daily, items, products, sku_map, target_margin):
+    """Price review for a daily sales export kept in memory only. Fees come from each SKU's history."""
+    d = daily.copy()
+    d["units"] = (~d["status"].isin(LOST_STATUSES)).astype(int)
+    sold = d[d["units"] > 0]
+    if sold.empty:
+        return pd.DataFrame()
+    g = sold.groupby(["partner_sku", "fulfillment"]).agg(
+        noon_sku=("noon_sku", "first"), brand=("brand", "first"), family=("family", "first"),
+        units=("units", "sum"), avg_price=("offer_price", "mean"), sales=("offer_price", "sum"),
+        min_price=("offer_price", "min"), max_price=("offer_price", "max")).reset_index()
+
+    hist = fee_history(items) if len(items) else {}
+    rate, fixed, src = [], [], []
+    for r in g.itertuples():
+        found = None
+        for name, key in [("sku", (r.partner_sku, r.fulfillment)), ("category", (r.family, r.fulfillment)),
+                          ("channel", r.fulfillment)]:
+            t = hist.get(name)
+            if t is not None and key in t.index and pd.notna(t.loc[key, "fixed_unit"]):
+                found = (t.loc[key, "rate"], t.loc[key, "fixed_unit"],
+                         {"sku": "فعلي (تاريخ المنتج)", "category": "تقديري (متوسط القسم)",
+                          "channel": "تقديري (متوسط القناة)"}[name])
+                break
+        if found is None:
+            a = hist.get("all", (0.11, 10.0))
+            found = (a[0], a[1], "تقديري (متوسط عام)")
+        rate.append(found[0]); fixed.append(found[1]); src.append(found[2])
+    g["referral_rate"], g["fixed_fee"], g["fee_source"] = rate, fixed, src
+
+    m = match_products(g["partner_sku"], products, sku_map)
+    g = g.merge(m, on="partner_sku", how="left")
+    p = apply_cost(products).set_index("odoo_id") if len(products) else None
+    g["pack_qty"] = g["pack_qty"].fillna(1)
+    g["unit_cost"] = g["odoo_id"].map(p["eff_cost"]) if p is not None else np.nan
+    g["cost_basis"] = g["odoo_id"].map(p["cost_basis"]).fillna("Missing") if p is not None else "Missing"
+    g["tax_rate"] = (g["odoo_id"].map(p["tax_rate"]) if p is not None else np.nan)
+    g["tax_rate"] = g["tax_rate"].fillna(DEFAULT_TAX)
+    names = p["name"] if p is not None else pd.Series(dtype=str)
+    hist_names = items.drop_duplicates("partner_sku").set_index("partner_sku")["product_name"] if len(items) else {}
+    g["product"] = g["odoo_id"].map(names).fillna(g["partner_sku"].map(hist_names)).fillna(g["partner_sku"])
+    g["cost"] = g["unit_cost"] * g["pack_qty"]
+
+    t, r, F, C = g["tax_rate"], g["referral_rate"], g["fixed_fee"], g["cost"]
+    g["profit_per_unit"] = g["avg_price"] / (1 + t) - (r * g["avg_price"] + F) / (1 + FEE_VAT) - C
+    g["profit"] = g["profit_per_unit"] * g["units"]
+    denom_bep = 1 / (1 + t) - r / (1 + FEE_VAT)
+    base = C + F / (1 + FEE_VAT)
+    g["break_even_price"] = base / denom_bep
+    g["target_price"] = base / (denom_bep - target_margin / (1 + t))
+    g["margin_now"] = g["profit_per_unit"] / (g["avg_price"] / (1 + t))
+    g["gap"] = g["avg_price"] - g["target_price"]
+    g.loc[C.isna() | (C <= 0), ["break_even_price", "target_price", "gap", "margin_now", "profit_per_unit",
+                                "profit"]] = np.nan
+    return g
+
+
 # ---------------------------------------------------------------- stock forecast
 SELLABLE = {"saleable"}
 INBOUND = {"in_transit", "inbound_ps", "inbound"}
