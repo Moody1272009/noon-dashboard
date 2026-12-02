@@ -63,6 +63,7 @@ else:
         "View, the **last purchase price from Odoo**, and VAT (15% on taxable items; fees always carry 15% VAT, "
         "which you reclaim). Margin = profit ÷ sales ex-VAT.")
 
+tbl["match"] = tbl["match_type"].map(calc.MATCH_LABELS).fillna("مش مربوط")
 below_be = tbl["avg_price"] < tbl["break_even_price"]
 below_t = tbl["gap"] < 0
 no_cost = tbl["cost"].isna() | (tbl["cost"] <= 0)
@@ -91,14 +92,16 @@ cfg = {
     "profit": st.column_config.NumberColumn("الربح/الخسارة الإجمالي", format="%.0f"),
     "sales": st.column_config.NumberColumn("المبيعات", format="%.0f"),
     "fee_source": st.column_config.TextColumn("مصدر الرسوم"),
+    "match": st.column_config.TextColumn("ربط من"),
+    "pack_qty": st.column_config.NumberColumn("قطع/باكدج", format="%g"),
     "min_price": money2("أقل سعر"),
     "max_price": money2("أعلى سعر"),
 }
 search = ("partner_sku", "product", "brand")
 if open_ == "all":
     ui.report_table(tbl.sort_values("units", ascending=False),
-                    ["partner_sku", "product", "brand", "fulfillment", "units", "avg_price", "cost", "cost_basis",
-                     "break_even_price", "target_price", "margin_now"] + extra,
+                    ["partner_sku", "product", "brand", "fulfillment", "units", "avg_price", "cost", "pack_qty", "match",
+                     "cost_basis", "break_even_price", "target_price", "margin_now"] + extra,
                     cfg, f"price_{fname}_all_skus", "كل المنتجات المباعة", search)
 elif open_ == "be":
     ui.report_table(tbl[below_be].sort_values("profit"),

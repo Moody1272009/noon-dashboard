@@ -36,30 +36,42 @@ def split_pack(partner_sku):
     return s, qty
 
 
-def match_products(skus, products, sku_map):
-    """Return a frame partner_sku -> odoo_id, pack_qty, match_type."""
+MATCH_LABELS = {"manual": "يدوي (SKU mapping)", "noon_sale": "Noon Sales (Odoo)", "exact": "كود مطابق",
+                "pack": "باكدج Xn", "suffix": "كود مطابق", "unmatched": "مش مربوط"}
+
+
+def match_products(skus, products, sku_map, packs=None):
+    """partner_sku -> odoo_id, pack_qty, match_type.
+    Priority: manual mapping > Noon Sales table in Odoo > noon ref / barcode / internal ref > ...Xn packs."""
+    if packs is None:
+        packs = db.read("SELECT * FROM odoo_packs")
     lookup = {}
     for col in ["noon_ref", "barcode", "default_code"]:  # later columns win ties
-        for oid, v in zip(products["odoo_id"], products[col]):
-            k = _norm(v)
-            if k:
-                lookup[k] = oid
+        if col in products:
+            for oid, v in zip(products["odoo_id"], products[col]):
+                k = _norm(v)
+                if k:
+                    lookup[k] = oid
     manual = {str(r.partner_sku): (r.odoo_ref, r.pack_qty) for r in sku_map.itertuples()}
+    pack_map = {_norm(r.sku): (int(r.odoo_id), float(r.qty or 1)) for r in packs.itertuples()} if len(packs) else {}
     out = []
     for sku in pd.Series(skus).dropna().unique():
         if sku in manual:
             ref, qty = manual[sku]
-            out.append((sku, lookup.get(_norm(ref)), int(qty or 1), "manual"))
+            out.append((sku, lookup.get(_norm(ref)), float(qty or 1), "manual"))
             continue
         k = _norm(sku)
+        if k in pack_map:
+            out.append((sku, pack_map[k][0], pack_map[k][1], "noon_sale"))
+            continue
         if k in lookup:
-            out.append((sku, lookup[k], 1, "exact"))
+            out.append((sku, lookup[k], 1.0, "exact"))
             continue
         base, qty = split_pack(sku)
         if base in lookup:
-            out.append((sku, lookup[base], qty, "pack" if qty > 1 else "suffix"))
+            out.append((sku, lookup[base], float(qty), "pack" if qty > 1 else "suffix"))
         else:
-            out.append((sku, None, 1, "unmatched"))
+            out.append((sku, None, 1.0, "unmatched"))
     return pd.DataFrame(out, columns=["partner_sku", "odoo_id", "pack_qty", "match_type"])
 
 
@@ -104,7 +116,7 @@ def data_version():
     """Changes whenever data changes, so the cache refreshes after uploads / syncs."""
     v = db.read("SELECT (SELECT COUNT(*) FROM uploads) AS u, (SELECT MAX(id) FROM uploads) AS m, "
                 "(SELECT COUNT(*) FROM sku_map) AS s")
-    return f"{v.iloc[0].tolist()}|{db.get_setting('odoo_last_sync', '')}|{cost_source()}"
+    return f"{v.iloc[0].tolist()}|{db.get_setting('odoo_last_sync', '')}|{cost_source()}"  # packs sync with Odoo
 
 
 def _damaged(x):
@@ -180,7 +192,7 @@ def build_items(sales, tx, products, sku_map):
     s["cost_basis"] = s["odoo_id"].map(p["cost_basis"]).fillna("Missing") if len(p) else "Missing"
     s["tax_rate"] = (s["odoo_id"].map(p["tax_rate"]) if len(p) else np.nan)
     s["tax_rate"] = s["tax_rate"].fillna(DEFAULT_TAX)
-    s["pack_qty"] = s["pack_qty"].fillna(1).astype(int)
+    s["pack_qty"] = s["pack_qty"].fillna(1).astype(float)
     s["cost_missing"] = s["unit_cost"].isna() | (s["unit_cost"] <= 0)
 
     # 5) profit (everything ex-VAT: VAT collected is owed to ZATCA, VAT on fees is reclaimable)
@@ -222,7 +234,7 @@ def pricing_table(items, target_margin):
         referral=("referral", "sum"), sales=("sales", "sum"),
         other_fees=("fees", "sum"), unit_cost=("unit_cost", "first"),
         pack_qty=("pack_qty", "first"), tax_rate=("tax_rate", "first"),
-        cost_basis=("cost_basis", "first"),
+        cost_basis=("cost_basis", "first"), match_type=("match_type", "first"),
         profit=("profit", "sum"),
     ).reset_index()
     g["referral_rate"] = (-g["referral"] / g["sales"]).clip(0, 0.5)

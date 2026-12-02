@@ -97,6 +97,19 @@ class Odoo:
         return latest
 
 
+def fetch_noon_packs(o):
+    """noon.sale (Noon Sales in Odoo): noon SKU of a pack -> single-piece product + pieces per pack."""
+    try:
+        rows = o.call("noon.sale", "search_read", [], fields=["sku", "product_id", "quantity"])
+    except xmlrpc.client.Fault:
+        return pd.DataFrame(columns=["sku", "odoo_id", "qty", "synced_at"])  # module not installed
+    df = pd.DataFrame([{"sku": _str(r.get("sku")), "odoo_id": r["product_id"][0] if r.get("product_id") else None,
+                        "qty": float(r.get("quantity") or 1), "synced_at": db.now()} for r in rows])
+    if df.empty:
+        return pd.DataFrame(columns=["sku", "odoo_id", "qty", "synced_at"])
+    return df.dropna(subset=["sku", "odoo_id"]).drop_duplicates("sku", keep="last")
+
+
 def _str(v):
     return None if v in (False, None, "") else str(v).strip()
 
@@ -125,7 +138,9 @@ def sync_products(progress=None):
     } for r in rows])
     db.replace_table(df, "products")
     db.set_setting("odoo_last_sync", db.now())
-    return len(df), o.version, int(df["last_purchase_price"].notna().sum())
+    packs = fetch_noon_packs(o)
+    db.replace_table(packs, "odoo_packs")
+    return len(df), o.version, int(df["last_purchase_price"].notna().sum()), len(packs)
 
 
 def test_connection():

@@ -39,8 +39,8 @@ with tab_up:
 # ---------------------------------------------------------------- odoo
 with tab_odoo:
     cfg = odoo.config()
-    st.markdown("بيسحب من Odoo لكل منتج: **التكلفة (Cost)**، **الكمية المتاحة (On hand)**، الباركود، "
-                "الـ Internal Reference، والضريبة.")
+    st.markdown("بيسحب من Odoo: المنتجات (الباركود، Internal Reference، Noon Internal Reference، الضريبة)، "
+                "**آخر سعر شراء** من تقرير Last Purchase Price، وجدول **Noon Sales** (أكواد الباكدجات وعدد القطع).")
     st.caption(f"Last sync: {db.get_setting('odoo_last_sync', 'never')} · products stored: "
                f"{int(db.read('SELECT COUNT(*) AS n FROM products').iloc[0, 0]):,}")
     if not odoo.is_configured():
@@ -58,9 +58,10 @@ with tab_odoo:
         if y.button("🔄 Sync products, cost & stock now", type="primary"):
             bar = st.progress(0.0, "Reading products from Odoo…")
             try:
-                n, ver, n_last = odoo.sync_products(lambda p: bar.progress(p, "Reading products from Odoo…"))
+                n, ver, n_last, n_packs = odoo.sync_products(lambda p: bar.progress(p, "Reading products from Odoo…"))
                 st.cache_data.clear()
-                st.success(f"Synced {n:,} products from Odoo {ver} — {n_last:,} have a last purchase price.")
+                st.success(f"Synced {n:,} products from Odoo {ver} — {n_last:,} have a last purchase price · "
+                           f"{n_packs:,} packs from Noon Sales.")
             except Exception as e:
                 st.error(f"Sync failed: {e}")
 

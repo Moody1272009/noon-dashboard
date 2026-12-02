@@ -92,6 +92,8 @@ def _init(engine):
             row_hash TEXT PRIMARY KEY, snapshot_at TEXT, partner_sku TEXT, noon_sku TEXT, title TEXT,
             brand TEXT, family TEXT, warehouse_code TEXT, inventory_type TEXT, reason_code TEXT,
             qty DOUBLE PRECISION, upload_id INTEGER)""",
+        """CREATE TABLE IF NOT EXISTS odoo_packs (
+            sku TEXT PRIMARY KEY, odoo_id INTEGER, qty DOUBLE PRECISION, synced_at TEXT)""",
         """CREATE TABLE IF NOT EXISTS sku_map (
             partner_sku TEXT PRIMARY KEY, odoo_ref TEXT, pack_qty INTEGER)""",
         "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)",
