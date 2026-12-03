@@ -432,6 +432,15 @@ def noon_stock_forecast(items, products, stock, channels, window_days, horizon_d
     lm_noon, lm_partner = lm.groupby("noon_sku")["units"].sum(), lm.groupby("partner_sku")["units"].sum()
     df["last_month_sales"] = df["noon_sku"].map(lm_noon).fillna(df["partner_sku"].map(lm_partner)).fillna(0)
     df.attrs["last_month"] = last_month
+    # units per month for the last 3 months of uploaded sales (one column per month, oldest first)
+    months = sorted(items["month"].dropna().unique())[-3:]
+    sold_ch = items[(items["units"] > 0) & items["fulfillment"].isin(channels)]
+    for mth in months:
+        mm = sold_ch[sold_ch["month"] == mth]
+        col = f"sales_{mth}"
+        df[col] = df["noon_sku"].map(mm.groupby("noon_sku")["units"].sum()) \
+            .fillna(df["partner_sku"].map(mm.groupby("partner_sku")["units"].sum())).fillna(0)
+    df.attrs["month_cols"] = [f"sales_{m}" for m in months]
 
     df["daily_rate"] = df["units_sold"] / days_used
     df["forecast_qty"] = np.ceil(df["daily_rate"] * horizon_days)

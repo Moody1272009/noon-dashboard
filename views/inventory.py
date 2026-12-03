@@ -79,6 +79,9 @@ cfg = {
     "last_vendor": st.column_config.TextColumn("المورد"),
     "status": st.column_config.TextColumn("الحالة"),
 }
+month_cols = df.attrs.get("month_cols", [])
+for c in month_cols:
+    cfg[c] = num(f"مبيعات {c.replace('sales_', '')}")
 search = ("title", "partner_sku", "noon_sku", "brand", "last_vendor")
 
 if open_ == "active":
@@ -104,7 +107,7 @@ elif open_ in ("send", "oos"):
                     cfg, f"noon_stock_{open_}", title, search)
 elif open_ == "dead":
     ui.report_table(dead.sort_values("stock_value", ascending=False),
-                    ["partner_sku", "title", "brand", "saleable", "warehouses", "cost", "stock_value",
+                    ["partner_sku", "title", "brand", "saleable"] + month_cols + ["warehouses", "cost", "stock_value",
                      "last_purchase_date"],
                     cfg, "noon_dead_stock", f"⚪ مخزون راكد في نون — مالوش مبيعات من {start:%d %b} لـ {end:%d %b}", search)
 elif open_ == "bad":
