@@ -1,7 +1,7 @@
 import pandas as pd
 import streamlit as st
 
-from core import calc, db, ingest, odoo, ui
+from core import accounts, calc, db, ingest, odoo, ui
 
 ui.setup("Upload & Odoo", "🔗")
 
@@ -30,7 +30,7 @@ with tab_up:
     if files and st.button("Save to database", type="primary"):
         for up in files:
             try:
-                kind, n = ingest.ingest(up.name, up.getvalue())
+                kind, n = ingest.ingest(up.name, up.getvalue(), accounts.current())
                 st.success(f"{up.name}: saved {n:,} rows as **{kind}**")
             except Exception as e:  # show the reason, keep going with the other files
                 st.error(f"{up.name}: {e}")
@@ -145,7 +145,8 @@ with tab_map:
 
 # ---------------------------------------------------------------- stored files
 with tab_files:
-    up = db.read("SELECT id, kind, filename, rows, uploaded_at FROM uploads ORDER BY id DESC")
+    up = db.read("SELECT id, kind, filename, rows, uploaded_at FROM uploads WHERE account = :a ORDER BY id DESC",
+                 a=accounts.current())
     st.dataframe(up, hide_index=True, width="stretch")
     if len(up):
         a, b = st.columns(2)

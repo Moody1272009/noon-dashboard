@@ -3,7 +3,7 @@ import io
 
 import pandas as pd
 
-from core import db
+from core import accounts, db
 
 SALES_COLS = {"item_nr", "partner_sku", "status", "offer_price", "fulfillment_model", "order_timestamp"}
 TX_COLS = {"Item Nr", "Order Nr", "Transaction Type", "Net Proceeds", "Total"}
@@ -69,11 +69,11 @@ def sales_frame(df, upload_id=None):
     return out[out["item_nr"].notna()]
 
 
-def load_sales(df, upload_id):
-    return db.upsert(sales_frame(df, upload_id), "sales", "item_nr")
+def load_sales(df, upload_id, account):
+    return db.upsert(sales_frame(df, upload_id).assign(account=account), "sales", "item_nr")
 
 
-def load_transactions(df, upload_id):
+def load_transactions(df, upload_id, account):
     df = df.copy()
     c = lambda name: _num(df[name]) if name in df else 0.0  # noqa: E731
     out = pd.DataFrame({
@@ -100,10 +100,11 @@ def load_transactions(df, upload_id):
     raw = df.fillna("").astype(str).agg("|".join, axis=1)
     occurrence = raw.groupby(raw).cumcount()
     out["row_hash"] = [db.row_hash([r, o]) for r, o in zip(raw, occurrence)]
+    out["account"] = account
     return db.upsert(out, "transactions", "row_hash")
 
 
-def load_noon_stock(df, upload_id):
+def load_noon_stock(df, upload_id, account):
     # The stock snapshot belongs to the day the file is uploaded (Riyadh time).
     day = pd.Timestamp.now(tz="Asia/Riyadh").strftime("%Y-%m-%d")
     out = pd.DataFrame({
@@ -121,21 +122,55 @@ def load_noon_stock(df, upload_id):
         "volumetric_weight": pd.to_numeric(df.get("volumetric_weight"), errors="coerce"),
         "size_tier": df.get("classification_code"),
         "upload_id": upload_id,
+        "account": account,
     })
     raw = df.fillna("").astype(str).agg("|".join, axis=1)
-    out["row_hash"] = [db.row_hash([day, r, o]) for r, o in zip(raw, raw.groupby(raw).cumcount())]
-    # one snapshot per day: a later upload on the same day replaces the earlier one
-    db.execute("DELETE FROM noon_stock WHERE substr(snapshot_at, 1, 10) = :d", d=day)
+    out["row_hash"] = [db.row_hash([account, day, r, o]) for r, o in zip(raw, raw.groupby(raw).cumcount())]
+    # one snapshot per day and account: a later upload on the same day replaces the earlier one
+    db.execute("DELETE FROM noon_stock WHERE substr(snapshot_at, 1, 10) = :d AND account = :a", d=day, a=account)
     return db.upsert(out, "noon_stock", "row_hash")
 
 
-def ingest(name, content):
+def file_account(df):
+    """noon partner id written inside sales and stock files (id_partner)."""
+    if "id_partner" not in df:
+        return None
+    ids = df["id_partner"].dropna().astype(str).str.replace(r"\.0$", "", regex=True).str.strip().unique()
+    return ids[0] if len(ids) == 1 else None
+
+
+def tx_account(df):
+    """Transaction View has no partner id: find the account whose stored sales share its order numbers."""
+    orders = df["Order Nr"].dropna().astype(str).unique().tolist()[:3000]
+    if not orders:
+        return None
+    hits = {}
+    for i in range(0, len(orders), 500):
+        chunk = orders[i:i + 500]
+        ph = ",".join(f":o{j}" for j in range(len(chunk)))
+        r = db.read(f"SELECT account, COUNT(DISTINCT order_nr) AS n FROM sales WHERE order_nr IN ({ph}) "
+                    "GROUP BY account", **{f"o{j}": v for j, v in enumerate(chunk)})
+        for a, n in zip(r["account"], r["n"]):
+            hits[a] = hits.get(a, 0) + int(n)
+    return max(hits, key=hits.get) if hits else None
+
+
+def check_account(df, kind, account):
+    """Raise if the file clearly belongs to another account."""
+    found = file_account(df) if kind in ("sales", "noon_stock") else tx_account(df)
+    if found and str(found) != str(account):
+        raise ValueError(f"الملف ده تبع حساب **{accounts.label(found)}** مش {accounts.label(account)} — "
+                         "ارجع لصفحة الحسابات وادخل على الحساب الصح وارفعه من هناك.")
+
+
+def ingest(name, content, account):
     df = read_file(name, content)
     df.columns = [str(c).strip() for c in df.columns]
     kind = detect_kind(df)
     if kind is None:
         raise ValueError("الملف ده مش Sales report ولا Transaction View ولا Inventory من نون — راجع الأعمدة.")
-    upload_id = db.save_upload(kind, name, content, len(df))
+    check_account(df, kind, account)
+    upload_id = db.save_upload(kind, name, content, len(df), account)
     loader = {"sales": load_sales, "transactions": load_transactions, "noon_stock": load_noon_stock}[kind]
-    n = loader(df, upload_id)
+    n = loader(df, upload_id, account)
     return kind, n

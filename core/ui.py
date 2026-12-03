@@ -3,13 +3,13 @@ import hmac
 import pandas as pd
 import streamlit as st
 
-from core import db
+from core import accounts, db
 
 COLORS = {"Express": "#2a6fdb", "Market": "#f2a900", "Supermall": "#8e44ad",
           "Profit": "#1e9e5a", "Loss": "#d64545", "Break-even": "#9aa0a6"}
 
 
-def setup(title, icon="🟡"):
+def setup(title, icon="🟡", home=False):
     st.set_page_config(page_title=f"Noon Dashboard · {title}", page_icon=icon, layout="wide")
     st.markdown("""<style>
       div[data-testid="stMetric"]{background:#fff;border:1px solid #eee;border-radius:10px;padding:12px 16px;
@@ -18,6 +18,18 @@ def setup(title, icon="🟡"):
     </style>""", unsafe_allow_html=True)
     require_login()
     check_database()
+    if not home:
+        acc = accounts.current()
+        if acc is None:  # every page works on one noon account: pick it first
+            st.switch_page("views/accounts.py")
+        with st.sidebar:
+            st.markdown(f"**الحساب:** {accounts.name(acc)}  \n`{acc}`")
+            if st.button("⬅ الحسابات", width="stretch", key="back_accounts"):
+                st.switch_page("views/accounts.py")
+            st.divider()
+        st.markdown(f"<div style='display:inline-block;background:#fff8e1;border:1px solid #f2a900;border-radius:20px;"
+                    f"padding:2px 14px;font-size:14px;margin-bottom:4px'>🏪 {accounts.label(acc)}</div>",
+                    unsafe_allow_html=True)
     st.title(f"{icon} {title}")
 
 

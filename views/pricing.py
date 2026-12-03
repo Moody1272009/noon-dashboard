@@ -1,7 +1,7 @@
 import pandas as pd
 import streamlit as st
 
-from core import calc, ingest, ui
+from core import accounts, calc, ingest, ui
 
 ui.setup("Price Review", "💰")
 
@@ -26,6 +26,11 @@ if daily_mode:
         raw.columns = [str(c).strip() for c in raw.columns]
         if ingest.detect_kind(raw) != "sales":
             st.error("الملف ده مش ملف مبيعات من نون (لازم يكون فيه item_nr و partner_sku و offer_price و status).")
+            st.stop()
+        found = ingest.file_account(raw)
+        if found and found != accounts.current():
+            st.error(f"الملف ده تبع حساب **{accounts.label(found)}** مش {accounts.label(accounts.current())}. "
+                     "ارجع للحسابات وافتح الحساب الصح.")
             st.stop()
         daily = ingest.sales_frame(raw)
     except Exception as e:  # show the reason instead of a crash

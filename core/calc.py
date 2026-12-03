@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from core import db, noon_fees
+from core import accounts, db, noon_fees
 
 FEE_COLS = ["referral", "fulfillment_fee", "shipping_credit", "other_fees", "subsidies", "others"]
 FEE_VAT = 0.15  # noon fees and subsidies are reported including 15% VAT
@@ -104,9 +104,9 @@ def apply_cost(products, source=None):
 
 # ---------------------------------------------------------------- data loading
 @st.cache_data(ttl=300, show_spinner=False)
-def load_all(_version):
-    sales = db.read("SELECT * FROM sales")
-    tx = db.read("SELECT * FROM transactions")
+def load_all(_version, account):
+    sales = db.read("SELECT * FROM sales WHERE account = :a", a=account)
+    tx = db.read("SELECT * FROM transactions WHERE account = :a", a=account)
     products = db.read("SELECT * FROM products")
     sku_map = db.read("SELECT * FROM sku_map")
     return sales, tx, products, sku_map
@@ -214,8 +214,10 @@ def data_start():
     return pd.Timestamp(v) if v else None
 
 
-def get_items():
-    sales, tx, products, sku_map = load_all(data_version())
+def get_items(account=None):
+    """Items of one noon account (the one opened from the accounts page by default)."""
+    account = account or accounts.current() or accounts.DEFAULT_ACCOUNT
+    sales, tx, products, sku_map = load_all(data_version(), account)
     items = build_items(sales, tx, products, sku_map)
     start = data_start()
     if start is not None and not items.empty:
@@ -279,12 +281,16 @@ def fee_history(items):
 
 def sku_dimensions():
     """Size tier and chargeable weight (max of actual and volumetric kg) per SKU from the latest stock file."""
-    stock, _ = latest_noon_stock()
+    # sizes are product facts: use the open account's stock first, then the other accounts' stock files
+    order = [_acc(None)] + [a for a in accounts.ACCOUNTS if a != _acc(None)]
+    frames = [latest_noon_stock(account=a)[0] for a in order]
+    stock = pd.concat([f for f in frames if not f.empty], ignore_index=True) if any(not f.empty for f in frames) \
+        else pd.DataFrame()
     if stock.empty or "size_tier" not in stock:
         return pd.DataFrame(columns=["noon_sku", "partner_sku", "size_tier", "chg_weight"])
     stock = stock.copy()
     stock["chg_weight"] = stock[["weight", "volumetric_weight"]].apply(pd.to_numeric, errors="coerce").max(axis=1)
-    return stock.dropna(subset=["size_tier"]).groupby("noon_sku").agg(
+    return stock.dropna(subset=["size_tier"]).groupby("noon_sku", sort=False).agg(
         partner_sku=("partner_sku", "first"), size_tier=("size_tier", "first"),
         chg_weight=("chg_weight", "max")).reset_index()
 
@@ -359,16 +365,23 @@ SELLABLE = {"saleable"}
 INBOUND = {"in_transit", "inbound_ps", "inbound"}
 
 
-def stock_days():
-    return db.read("SELECT DISTINCT substr(snapshot_at, 1, 10) AS d FROM noon_stock ORDER BY d DESC")["d"].tolist()
+def _acc(account):
+    return account or accounts.current() or accounts.DEFAULT_ACCOUNT
 
 
-def latest_noon_stock(day=None):
+def stock_days(account=None):
+    return db.read("SELECT DISTINCT substr(snapshot_at, 1, 10) AS d FROM noon_stock WHERE account = :a "
+                   "ORDER BY d DESC", a=_acc(account))["d"].tolist()
+
+
+def latest_noon_stock(day=None, account=None):
     """Stock of one upload day (latest by default); if that day has several uploads, the last one."""
-    day = day or (stock_days() or [None])[0]
+    account = _acc(account)
+    day = day or (stock_days(account) or [None])[0]
     if not day:
         return pd.DataFrame(), None
-    df = db.read("SELECT * FROM noon_stock WHERE substr(snapshot_at, 1, 10) = :d", d=day)
+    df = db.read("SELECT * FROM noon_stock WHERE substr(snapshot_at, 1, 10) = :d AND account = :a",
+                 d=day, a=account)
     df = df[df["upload_id"] == df["upload_id"].max()]
     return df, day
 

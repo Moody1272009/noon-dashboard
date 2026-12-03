@@ -107,7 +107,8 @@ def _init(engine):
     new_cols = {"products": {"last_purchase_price": "DOUBLE PRECISION", "last_purchase_date": "TEXT",
                              "last_vendor": "TEXT", "last_po": "TEXT"},
                 "noon_stock": {"weight": "DOUBLE PRECISION", "volumetric_weight": "DOUBLE PRECISION",
-                               "size_tier": "TEXT"}}
+                               "size_tier": "TEXT", "account": "TEXT"},
+                "sales": {"account": "TEXT"}, "transactions": {"account": "TEXT"}, "uploads": {"account": "TEXT"}}
     insp = inspect(engine)
     with engine.begin() as con:
         for table, cols in new_cols.items():
@@ -115,6 +116,9 @@ def _init(engine):
             for col, typ in cols.items():
                 if col not in have:
                     con.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {typ}"))
+        # rows from before multi-account support belong to the first account
+        for table in ("sales", "transactions", "noon_stock", "uploads"):
+            con.execute(text(f"UPDATE {table} SET account = '122300' WHERE account IS NULL"))
 
 
 def now():
@@ -131,12 +135,12 @@ def execute(sql, **params):
         con.execute(text(sql), params)
 
 
-def save_upload(kind, filename, content, rows):
+def save_upload(kind, filename, content, rows, account):
     with get_engine().begin() as con:
         r = con.execute(
-            text("INSERT INTO uploads (kind, filename, rows, uploaded_at, content) "
-                 "VALUES (:k, :f, :r, :t, :c) RETURNING id"),
-            dict(k=kind, f=filename, r=rows, t=now(), c=content),
+            text("INSERT INTO uploads (kind, filename, rows, uploaded_at, content, account) "
+                 "VALUES (:k, :f, :r, :t, :c, :a) RETURNING id"),
+            dict(k=kind, f=filename, r=rows, t=now(), c=content, a=account),
         )
         return r.scalar()
 
