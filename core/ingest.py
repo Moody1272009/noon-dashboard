@@ -140,16 +140,18 @@ def file_account(df):
 
 
 def tx_account(df):
-    """Transaction View has no partner id: find the account whose stored sales share its order numbers."""
-    orders = df["Order Nr"].dropna().astype(str).unique().tolist()[:3000]
-    if not orders:
+    """Transaction View has no partner id: find the account whose stored sales contain its ITEM numbers.
+    Order numbers are not used: one noon customer order can hold items from several sellers, so the
+    same Order Nr appears in more than one account. Item Nr is unique to the seller's item."""
+    items = df["Item Nr"].dropna().astype(str).str.strip().unique().tolist()[:3000]
+    if not items:
         return None
     hits = {}
-    for i in range(0, len(orders), 500):
-        chunk = orders[i:i + 500]
+    for i in range(0, len(items), 500):
+        chunk = items[i:i + 500]
         ph = ",".join(f":o{j}" for j in range(len(chunk)))
-        r = db.read(f"SELECT account, COUNT(DISTINCT order_nr) AS n FROM sales WHERE order_nr IN ({ph}) "
-                    "GROUP BY account", **{f"o{j}": v for j, v in enumerate(chunk)})
+        r = db.read(f"SELECT account, COUNT(*) AS n FROM sales WHERE item_nr IN ({ph}) GROUP BY account",
+                    **{f"o{j}": v for j, v in enumerate(chunk)})
         for a, n in zip(r["account"], r["n"]):
             hits[a] = hits.get(a, 0) + int(n)
     return max(hits, key=hits.get) if hits else None
