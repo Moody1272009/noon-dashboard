@@ -60,6 +60,7 @@ cfg = {
     "title": st.column_config.TextColumn("المنتج", width="large"),
     "saleable": num("متاح للبيع في نون"),
     "inbound": num("في الطريق لنون"),
+    "last_month_sales": num(f"مبيعات آخر شهر ({df.attrs.get('last_month', '')})"),
     "unsellable": num("غير قابل للبيع"),
     "unsellable_reasons": st.column_config.TextColumn("السبب"),
     "warehouses": num("عدد المخازن"),
@@ -82,7 +83,7 @@ search = ("title", "partner_sku", "noon_sku", "brand", "last_vendor")
 
 if open_ == "active":
     ui.report_table(active.sort_values("units_sold", ascending=False),
-                    ["partner_sku", "title", "brand", "saleable", "inbound", "units_sold", "daily_rate",
+                    ["partner_sku", "title", "brand", "saleable", "inbound", "last_month_sales", "units_sold", "daily_rate",
                      "days_of_cover", "cost", "stock_value", "status"],
                     cfg, "noon_stock_active", "كل المنتجات النشطة في نون", search)
 elif open_ == "value":
@@ -98,7 +99,7 @@ elif open_ in ("send", "oos"):
     st.caption(f"إجمالي الكمية المقترحة: **{t['send_qty'].sum():,.0f} قطعة** · "
                f"قيمتها بآخر سعر شراء: **{t['send_value'].sum():,.0f} SAR**")
     title = "🟠 منتجات محتاجة تتبعت لنون دلوقتي" if open_ == "send" else "🔴 منتجات خلصانة في نون وعليها طلب"
-    ui.report_table(t, ["partner_sku", "title", "brand", "saleable", "inbound", "daily_rate", "days_of_cover",
+    ui.report_table(t, ["partner_sku", "title", "brand", "saleable", "inbound", "last_month_sales", "daily_rate", "days_of_cover",
                         "send_qty", "cost", "send_value", "last_vendor"],
                     cfg, f"noon_stock_{open_}", title, search)
 elif open_ == "dead":

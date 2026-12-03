@@ -426,6 +426,13 @@ def noon_stock_forecast(items, products, stock, channels, window_days, horizon_d
     df["cost"] = pd.to_numeric(df["cost"], errors="coerce") * df["pack_qty"]
     df["cost_basis"] = df["cost_basis"].fillna("Missing")
 
+    # units sold in the latest month of uploaded sales (same channels)
+    last_month = items["month"].max()
+    lm = items[(items["units"] > 0) & (items["month"] == last_month) & items["fulfillment"].isin(channels)]
+    lm_noon, lm_partner = lm.groupby("noon_sku")["units"].sum(), lm.groupby("partner_sku")["units"].sum()
+    df["last_month_sales"] = df["noon_sku"].map(lm_noon).fillna(df["partner_sku"].map(lm_partner)).fillna(0)
+    df.attrs["last_month"] = last_month
+
     df["daily_rate"] = df["units_sold"] / days_used
     df["forecast_qty"] = np.ceil(df["daily_rate"] * horizon_days)
     df["days_of_cover"] = np.where(df["daily_rate"] > 0, df["saleable"] / df["daily_rate"], np.inf)
