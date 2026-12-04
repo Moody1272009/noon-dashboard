@@ -136,9 +136,13 @@ st.dataframe(sku, hide_index=True, width="stretch", height=420, column_config={
     "margin %": st.column_config.NumberColumn(format="%.1f"),
     "cost_missing": st.column_config.CheckboxColumn("no cost")})
 
-buf = io.BytesIO()
-with pd.ExcelWriter(buf, engine="openpyxl") as w:
-    pl_table.to_excel(w, sheet_name="P&L")
-    sku.to_excel(w, sheet_name="SKUs", index=False)
-    f.drop(columns=["order_date"]).to_excel(w, sheet_name="Items", index=False)
-st.download_button("⬇️ Download report (Excel)", buf.getvalue(), "noon_report.xlsx")
+def _report_xlsx():  # built only when the button is pressed
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as w:
+        pl_table.to_excel(w, sheet_name="P&L")
+        sku.to_excel(w, sheet_name="SKUs", index=False)
+        f.drop(columns=["order_date"]).to_excel(w, sheet_name="Items", index=False)
+    return buf.getvalue()
+
+
+st.download_button("⬇️ Download report (Excel)", _report_xlsx, "noon_report.xlsx")

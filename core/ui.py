@@ -119,10 +119,15 @@ def report_table(df, columns, column_config, filename, title, search_cols=("name
         df = df[mask]
     st.dataframe(df[columns], hide_index=True, width="stretch", height=min(height, 40 + 35 * max(len(df), 1)),
                  column_config=column_config)
-    buf = io.BytesIO()
-    with pd.ExcelWriter(buf, engine="openpyxl") as w:
-        df[columns].to_excel(w, index=False, sheet_name="Report")
-    st.download_button("⬇️ تحميل Excel", buf.getvalue(), f"{filename}.xlsx", key=f"dl_{filename}")
+    data = df[columns]
+
+    def _xlsx():  # built only when the button is pressed
+        buf = io.BytesIO()
+        with pd.ExcelWriter(buf, engine="openpyxl") as w:
+            data.to_excel(w, index=False, sheet_name="Report")
+        return buf.getvalue()
+
+    st.download_button("⬇️ تحميل Excel", _xlsx, f"{filename}.xlsx", key=f"dl_{filename}")
 
 
 def money(x):

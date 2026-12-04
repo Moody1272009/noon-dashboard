@@ -8,6 +8,7 @@ import re
 
 import numpy as np
 import pandas as pd
+import streamlit as st
 
 from core import db
 from core.ingest import read_file
@@ -75,6 +76,20 @@ def _saleable_by_day(account):
     s["saleable"] = np.where(s["inventory_type"] == "saleable", s["qty"], 0.0)
     s["inbound"] = np.where(s["inventory_type"].isin(["inbound_ps", "inbound", "in_transit"]), s["qty"], 0.0)
     return s.groupby(["day", "noon_sku"], as_index=False)[["saleable", "inbound"]].sum()
+
+
+def tracking_cached(account, channels=("Express", "Supermall")):
+    """tracking() for an account, cached until data changes (any write clears the cache)."""
+    from core import calc
+    return _tracking(calc.data_version(), account, tuple(channels), late_days())
+
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=12)
+def _tracking(version, account, channels, late):
+    from core import calc
+    items, _, _ = calc.get_items(account)
+    heads, lines = tracking(account, items, channels)
+    return heads, lines, dict(heads.attrs)
 
 
 def tracking(account, items, channels=("Express", "Supermall")):

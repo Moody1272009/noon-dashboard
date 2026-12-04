@@ -67,7 +67,9 @@ days = calc.stock_days()
 if len(days) > 1:
     snapshot = st.sidebar.selectbox("Stock day (upload date)", days, index=0)
     stock, snapshot = calc.latest_noon_stock(snapshot)
-df, start, end = calc.noon_stock_forecast(items, products, stock, channels, window, horizon, lead, safety)
+df, start, end, attrs = calc.forecast_cached(accounts.current(), snapshot, channels, window, horizon, lead, safety)
+df = df.copy()
+df.attrs.update(attrs)
 st.caption(f"مخزون نون (FBN) بتاريخ رفع الملف: **{snapshot}** · سرعة البيع من {', '.join(channels)} "
            f"من {start:%d %b} لـ {end:%d %b %Y} ({(end - start).days + 1} يوم فيهم مبيعات مرفوعة)")
 gap = (pd.Timestamp(snapshot) - end).days
@@ -76,7 +78,9 @@ if gap > 1:
                "سرعة البيع محسوبة من آخر أيام فيها مبيعات — ارفع مبيعات الفترة الناقصة عشان الحساب يبقى أدق.")
 
 # shipments to noon: what is still on the way is deducted from the suggested quantity
-ship_heads, ship_lines = shipments.tracking(accounts.current(), items, channels)
+ship_heads, ship_lines, ship_attrs = shipments.tracking_cached(accounts.current(), channels)
+ship_heads = ship_heads.copy()
+ship_heads.attrs.update(ship_attrs)
 in_ship = shipments.open_remaining(ship_lines, ship_heads)
 df["in_shipments"] = df["noon_sku"].map(in_ship).fillna(0)
 df["send_qty"] = (df["send_qty"] - df["in_shipments"]).clip(lower=0)

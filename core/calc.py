@@ -40,11 +40,21 @@ MATCH_LABELS = {"manual": "يدوي (SKU mapping)", "noon_sale": "Noon Sales (Od
                 "pack": "باكدج Xn", "suffix": "كود مطابق", "unmatched": "مش مربوط"}
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def _sku_map(version):
+    return db.read("SELECT * FROM sku_map")
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _packs(version):
+    return db.read("SELECT * FROM odoo_packs")
+
+
 def match_products(skus, products, sku_map, packs=None):
     """partner_sku -> odoo_id, pack_qty, match_type.
     Priority: manual mapping > Noon Sales table in Odoo > noon ref / barcode / internal ref > ...Xn packs."""
     if packs is None:
-        packs = db.read("SELECT * FROM odoo_packs")
+        packs = _packs(data_version())
     lookup = {}
     for col in ["noon_ref", "barcode", "default_code"]:  # later columns win ties
         if col in products:
@@ -103,8 +113,8 @@ def apply_cost(products, source=None):
 
 
 # ---------------------------------------------------------------- data loading
-@st.cache_data(ttl=300, show_spinner=False)
-def load_all(_version, account):
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=6)
+def load_all(version, account):
     sales = db.read("SELECT * FROM sales WHERE account = :a", a=account)
     tx = db.read("SELECT * FROM transactions WHERE account = :a", a=account)
     products = db.read("SELECT * FROM products")
@@ -112,8 +122,10 @@ def load_all(_version, account):
     return sales, tx, products, sku_map
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
 def data_version():
-    """Changes whenever data changes, so the cache refreshes after uploads / syncs."""
+    """Cache key for computed results. Every database write clears the caches (db.changed), so this is
+    re-read only after an upload / sync / setting change."""
     v = db.read("SELECT (SELECT COUNT(*) FROM uploads) AS u, (SELECT MAX(id) FROM uploads) AS m, "
                 "(SELECT COUNT(*) FROM sku_map) AS s")
     return f"{v.iloc[0].tolist()}|{db.get_setting('odoo_last_sync', '')}|{cost_source()}"  # packs sync with Odoo
@@ -215,13 +227,18 @@ def data_start():
 
 
 def get_items(account=None):
-    """Items of one noon account (the one opened from the accounts page by default)."""
+    """Items of one noon account (the one opened from the accounts page by default). Cached until data changes."""
     account = account or accounts.current() or accounts.DEFAULT_ACCOUNT
-    sales, tx, products, sku_map = load_all(data_version(), account)
-    items = build_items(sales, tx, products, sku_map)
     start = data_start()
-    if start is not None and not items.empty:
-        items = items[items["order_date"] >= start]
+    return _items(data_version(), account, start.isoformat() if start is not None else "")
+
+
+@st.cache_data(ttl=3600, show_spinner="بيحسب المبيعات…", max_entries=12)
+def _items(version, account, start):
+    sales, tx, products, sku_map = load_all(version, account)
+    items = build_items(sales, tx, products, sku_map)
+    if start and not items.empty:
+        items = items[items["order_date"] >= pd.Timestamp(start)]
     return items, products, tx
 
 
@@ -280,9 +297,14 @@ def fee_history(items):
 
 
 def sku_dimensions():
+    return _sku_dimensions(data_version(), _acc(None))
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _sku_dimensions(version, account):
     """Size tier and chargeable weight (max of actual and volumetric kg) per SKU from the latest stock file."""
     # sizes are product facts: use the open account's stock first, then the other accounts' stock files
-    order = [_acc(None)] + [a for a in accounts.ACCOUNTS if a != _acc(None)]
+    order = [account] + [a for a in accounts.ACCOUNTS if a != account]
     frames = [latest_noon_stock(account=a)[0] for a in order]
     stock = pd.concat([f for f in frames if not f.empty], ignore_index=True) if any(not f.empty for f in frames) \
         else pd.DataFrame()
@@ -370,8 +392,13 @@ def _acc(account):
 
 
 def stock_days(account=None):
+    return _stock_days(data_version(), _acc(account))
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _stock_days(version, account):
     return db.read("SELECT DISTINCT substr(snapshot_at, 1, 10) AS d FROM noon_stock WHERE account = :a "
-                   "ORDER BY d DESC", a=_acc(account))["d"].tolist()
+                   "ORDER BY d DESC", a=account)["d"].tolist()
 
 
 def latest_noon_stock(day=None, account=None):
@@ -380,10 +407,29 @@ def latest_noon_stock(day=None, account=None):
     day = day or (stock_days(account) or [None])[0]
     if not day:
         return pd.DataFrame(), None
+    return _stock(data_version(), account, day), day
+
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=20)
+def _stock(version, account, day):
     df = db.read("SELECT * FROM noon_stock WHERE substr(snapshot_at, 1, 10) = :d AND account = :a",
                  d=day, a=account)
-    df = df[df["upload_id"] == df["upload_id"].max()]
-    return df, day
+    return df[df["upload_id"] == df["upload_id"].max()]
+
+
+def forecast_cached(account, day, channels, window_days, horizon_days, lead_days, safety_days):
+    """noon_stock_forecast for the open account, cached until data or settings change."""
+    return _forecast(data_version(), account, day, tuple(channels), window_days, horizon_days, lead_days,
+                     safety_days)
+
+
+@st.cache_data(ttl=3600, show_spinner="بيحسب المخزون…", max_entries=30)
+def _forecast(version, account, day, channels, window_days, horizon_days, lead_days, safety_days):
+    items, products, _ = get_items(account)
+    stock, _ = latest_noon_stock(day, account)
+    df, start, end = noon_stock_forecast(items, products, stock, list(channels), window_days, horizon_days,
+                                         lead_days, safety_days)
+    return df, start, end, dict(df.attrs)
 
 
 def noon_stock_forecast(items, products, stock, channels, window_days, horizon_days, lead_days, safety_days):
@@ -424,7 +470,7 @@ def noon_stock_forecast(items, products, stock, channels, window_days, horizon_d
         df = pd.concat([df, extra])
 
     # cost: last purchase price from Odoo (x pieces per noon unit)
-    m = match_products(df["partner_sku"], products, db.read("SELECT * FROM sku_map")) if len(products) else \
+    m = match_products(df["partner_sku"], products, _sku_map(data_version())) if len(products) else \
         pd.DataFrame(columns=["partner_sku", "odoo_id", "pack_qty", "match_type"])
     pc = apply_cost(products)
     for c in ["last_purchase_date", "last_vendor"]:

@@ -90,7 +90,8 @@ def login(username, password):
         if not u or not int(u.get("active") or 0) or not check_password(password, u.get("pw_hash") or ""):
             return False
         user = {k: u[k] for k in ["username", "name", "role", "accounts", "pages"]}
-        db.execute("UPDATE users SET last_login = :t WHERE username = :u", t=db.now(), u=username)
+        with db.get_engine().begin() as con:  # no cache clear for a login timestamp
+            con.execute(db.text("UPDATE users SET last_login = :t WHERE username = :u"), dict(t=db.now(), u=username))
     st.session_state["user"] = user
     st.session_state["auth_ok"] = True
     return True

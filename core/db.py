@@ -143,6 +143,7 @@ def read(sql, **params):
 def execute(sql, **params):
     with get_engine().begin() as con:
         con.execute(text(sql), params)
+    changed()
 
 
 def save_upload(kind, filename, content, rows, account, uploaded_by=None):
@@ -168,6 +169,7 @@ def upsert(df, table, key):
             con.execute(text(f"DELETE FROM {table} WHERE {key} IN ({ph})"),
                         {f"k{j}": v for j, v in enumerate(chunk)})
         df.to_sql(table, con, if_exists="append", index=False, method="multi", chunksize=500)
+    changed()
     return len(df)
 
 
@@ -176,6 +178,7 @@ def replace_table(df, table):
         con.execute(text(f"DELETE FROM {table}"))
         if not df.empty:
             df.to_sql(table, con, if_exists="append", index=False, method="multi", chunksize=500)
+    changed()
 
 
 def delete_upload(upload_id):
@@ -183,17 +186,29 @@ def delete_upload(upload_id):
         for t in ("sales", "transactions", "noon_stock"):
             con.execute(text(f"DELETE FROM {t} WHERE upload_id = :i"), dict(i=upload_id))
         con.execute(text("DELETE FROM uploads WHERE id = :i"), dict(i=upload_id))
+    changed()
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _all_settings():
+    df = read("SELECT key, value FROM settings")
+    return dict(zip(df["key"], df["value"]))
 
 
 def get_setting(key, default=None):
-    df = read("SELECT value FROM settings WHERE key = :k", k=key)
-    return df.iloc[0, 0] if len(df) else default
+    return _all_settings().get(key, default)  # one query for all settings, cached until something is saved
 
 
 def set_setting(key, value):
     with get_engine().begin() as con:
         con.execute(text("DELETE FROM settings WHERE key = :k"), dict(k=key))
         con.execute(text("INSERT INTO settings (key, value) VALUES (:k, :v)"), dict(k=key, v=str(value)))
+    changed()
+
+
+def changed():
+    """Data was written: drop every cached result so all pages show fresh numbers."""
+    st.cache_data.clear()
 
 
 def row_hash(values):
