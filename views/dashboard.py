@@ -7,7 +7,7 @@ import streamlit as st
 
 from core import calc, ui
 
-ui.setup("Noon Dashboard")
+ui.setup("Noon Dashboard", page="dashboard")
 
 items, products, tx = calc.get_items()
 ui.need_data(items)

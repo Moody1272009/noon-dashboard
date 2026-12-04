@@ -1,9 +1,9 @@
 import pandas as pd
 import streamlit as st
 
-from core import accounts, calc, db, ingest, odoo, ui
+from core import accounts, auth, calc, db, ingest, odoo, ui
 
-ui.setup("Upload & Odoo", "🔗")
+ui.setup("Upload & Odoo", "🔗", page="upload")
 
 tab_up, tab_odoo, tab_map, tab_files = st.tabs(
     ["📤 Upload noon files", "🔗 Odoo sync", "🧩 SKU mapping", "🗂️ Stored files"])
@@ -15,9 +15,11 @@ with tab_up:
                 "الملفات بتتحفظ، ولو رفعت نفس الملف تاني مش هيتكرر. حالة الأوردر بتتحدث من آخر ملف.")
     cur_start = calc.data_start()
     use_start = st.toggle("📅 تجاهل المبيعات قبل تاريخ معيّن", value=cur_start is not None,
-                          help="مقفول = كل ملفات المبيعات المرفوعة بتتحسب، مهما كان تاريخها.")
+                          help="مقفول = كل ملفات المبيعات المرفوعة بتتحسب، مهما كان تاريخها.",
+                          disabled=not auth.can("settings"))
     if use_start:
-        picked = st.date_input("تاريخ البداية", cur_start.date() if cur_start is not None else None)
+        picked = st.date_input("تاريخ البداية", cur_start.date() if cur_start is not None else None,
+                               disabled=not auth.can("settings"))
         if picked and (cur_start is None or picked != cur_start.date()):
             db.set_setting("data_start", picked.isoformat())
             st.cache_data.clear()
@@ -26,11 +28,15 @@ with tab_up:
         db.set_setting("data_start", "")
         st.cache_data.clear()
         st.rerun()
-    files = st.file_uploader("noon files", type=["xlsx", "csv"], accept_multiple_files=True)
+    if not auth.can("upload"):
+        st.info("مالكش صلاحية ترفع ملفات.")
+        files = None
+    else:
+        files = st.file_uploader("noon files", type=["xlsx", "csv"], accept_multiple_files=True)
     if files and st.button("Save to database", type="primary"):
         for up in files:
             try:
-                kind, n = ingest.ingest(up.name, up.getvalue(), accounts.current())
+                kind, n = ingest.ingest(up.name, up.getvalue(), accounts.current(), auth.username())
                 st.success(f"{up.name}: saved {n:,} rows as **{kind}**")
             except Exception as e:  # show the reason, keep going with the other files
                 st.error(f"{up.name}: {e}")
@@ -49,13 +55,13 @@ with tab_odoo:
     else:
         st.write(f"**Server:** {cfg['ODOO_URL']} · **DB:** {cfg['ODOO_DB']} · **User:** {cfg['ODOO_USER']}")
         x, y = st.columns(2)
-        if x.button("Test connection"):
+        if x.button("Test connection", disabled=not auth.can("odoo_sync")):
             try:
                 ver, uid = odoo.test_connection()
                 st.success(f"Connected ✓ Odoo {ver} (user id {uid})")
             except Exception as e:
                 st.error(f"Connection failed: {e}")
-        if y.button("🔄 Sync products, cost & stock now", type="primary"):
+        if y.button("🔄 Sync products, cost & stock now", type="primary", disabled=not auth.can("odoo_sync")):
             bar = st.progress(0.0, "Reading products from Odoo…")
             try:
                 n, ver, n_last, n_packs = odoo.sync_products(lambda p: bar.progress(p, "Reading products from Odoo…"))
@@ -69,7 +75,7 @@ with tab_odoo:
     st.markdown("#### 💲 مصدر التكلفة في حساب الربح")
     cur = calc.cost_source()
     opts = list(calc.COST_SOURCES)
-    choice = st.radio("Cost source", opts, index=opts.index(cur) if cur in opts else 0,
+    choice = st.radio("Cost source", opts, index=opts.index(cur) if cur in opts else 0, disabled=not auth.can("settings"),
                       format_func=calc.COST_SOURCES.get, label_visibility="collapsed")
     st.caption("آخر سعر شراء بيتاخد من تقرير Last Purchase Price (بدون ضريبة). "
                "لو المنتج مالوش شراء، بيتاخد الـ Cost المسجلة في Odoo.")
@@ -86,7 +92,7 @@ with tab_odoo:
         st.caption("Excel exported from Odoo with columns: Internal Reference, Noon Internal Reference (optional), "
                    "Barcode (optional), Name, Cost, Quantity On Hand, Sales Price, Sales Taxes.")
         cat = st.file_uploader("Odoo product export", type=["xlsx"], key="cat")
-        if cat and st.button("Import products"):
+        if cat and st.button("Import products", disabled=not auth.can("odoo_sync")):
             d = pd.read_excel(cat, dtype=str)
             g = lambda c: d[c] if c in d else None  # noqa: E731
             tax = pd.to_numeric(g("Sales Taxes"), errors="coerce") if "Sales Taxes" in d else 0.15
@@ -127,7 +133,7 @@ with tab_map:
             column_config={"odoo_ref": st.column_config.TextColumn("Odoo reference / barcode"),
                            "pack_qty": st.column_config.NumberColumn("pieces per noon unit", min_value=1, step=1),
                            "sales": st.column_config.NumberColumn(format="%.0f")})
-        if st.button("Save mapping", type="primary"):
+        if st.button("Save mapping", type="primary", disabled=not auth.can("sku_map")):
             new = edited[edited["odoo_ref"].notna() & (edited["odoo_ref"].astype(str).str.strip() != "")]
             new = new[["partner_sku", "odoo_ref", "pack_qty"]].assign(
                 odoo_ref=lambda d: d["odoo_ref"].astype(str).str.strip(), pack_qty=lambda d: d["pack_qty"].astype(int))
@@ -138,14 +144,15 @@ with tab_map:
         with st.expander(f"All saved mappings ({len(current)})"):
             st.dataframe(current, hide_index=True, width="stretch")
             rm = st.text_input("Delete mapping for partner SKU")
-            if rm and st.button("Delete"):
+            if rm and st.button("Delete", disabled=not auth.can("sku_map")):
                 db.execute("DELETE FROM sku_map WHERE partner_sku = :s", s=rm.strip())
                 st.cache_data.clear()
                 st.rerun()
 
 # ---------------------------------------------------------------- stored files
 with tab_files:
-    up = db.read("SELECT id, kind, filename, rows, uploaded_at FROM uploads WHERE account = :a ORDER BY id DESC",
+    up = db.read("SELECT id, kind, filename, rows, uploaded_at, uploaded_by FROM uploads WHERE account = :a "
+                 "ORDER BY id DESC",
                  a=accounts.current())
     st.dataframe(up, hide_index=True, width="stretch")
     if len(up):
@@ -153,7 +160,7 @@ with tab_files:
         pick = a.selectbox("File", up["id"], format_func=lambda i: f"#{i} · {up.set_index('id').loc[i, 'filename']}")
         content = db.read("SELECT filename, content FROM uploads WHERE id = :i", i=int(pick)).iloc[0]
         a.download_button("⬇️ Download original file", bytes(content["content"]), content["filename"])
-        if b.button("🗑️ Delete this file and its rows"):
+        if b.button("🗑️ Delete this file and its rows", disabled=not auth.can("delete")):
             st.session_state["confirm_del"] = int(pick)
         if st.session_state.get("confirm_del") == int(pick):
             b.warning("Rows from this file will be removed from the dashboard. Sure?")

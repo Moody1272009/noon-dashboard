@@ -165,14 +165,14 @@ def check_account(df, kind, account):
                          "ارجع لصفحة الحسابات وادخل على الحساب الصح وارفعه من هناك.")
 
 
-def ingest(name, content, account):
+def ingest(name, content, account, uploaded_by=None):
     df = read_file(name, content)
     df.columns = [str(c).strip() for c in df.columns]
     kind = detect_kind(df)
     if kind is None:
         raise ValueError("الملف ده مش Sales report ولا Transaction View ولا Inventory من نون — راجع الأعمدة.")
     check_account(df, kind, account)
-    upload_id = db.save_upload(kind, name, content, len(df), account)
+    upload_id = db.save_upload(kind, name, content, len(df), account, uploaded_by)
     loader = {"sales": load_sales, "transactions": load_transactions, "noon_stock": load_noon_stock}[kind]
     n = loader(df, upload_id, account)
     return kind, n

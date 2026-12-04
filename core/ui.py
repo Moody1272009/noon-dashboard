@@ -3,24 +3,34 @@ import hmac
 import pandas as pd
 import streamlit as st
 
-from core import accounts, db
+from core import accounts, auth, db
 
 COLORS = {"Express": "#2a6fdb", "Market": "#f2a900", "Supermall": "#8e44ad",
           "Profit": "#1e9e5a", "Loss": "#d64545", "Break-even": "#9aa0a6"}
 
 
-def setup(title, icon="🟡", home=False):
+def setup(title, icon="🟡", home=False, page=None):
     st.set_page_config(page_title=f"Noon Dashboard · {title}", page_icon=icon, layout="wide")
     st.markdown("""<style>
       div[data-testid="stMetric"]{background:#fff;border:1px solid #eee;border-radius:10px;padding:12px 16px;
         box-shadow:0 1px 4px rgba(0,0,0,.05)}
       .block-container{padding-top:1.5rem}
     </style>""", unsafe_allow_html=True)
-    require_login()
     check_database()
+    auth.require_login()
+    user = auth.current_user()
+    with st.sidebar:
+        st.markdown(f"👤 **{user.get('name') or user['username']}** · {auth.ROLES[auth.role()]['label']}")
+        if st.button("تسجيل خروج", key="logout", width="stretch"):
+            auth.logout()
+            st.rerun()
+    if page and page not in auth.allowed_pages():
+        st.error("مالكش صلاحية على الصفحة دي.")
+        st.stop()
     if not home:
         acc = accounts.current()
-        if acc is None:  # every page works on one noon account: pick it first
+        if acc is None or acc not in auth.allowed_accounts():  # pick an allowed account first
+            accounts.clear()
             st.switch_page("views/accounts.py")
         with st.sidebar:
             st.markdown(f"**الحساب:** {accounts.name(acc)}  \n`{acc}`")
@@ -65,21 +75,6 @@ def check_database():
     get_engine_clear = getattr(db.get_engine, "clear", None)
     if get_engine_clear:
         get_engine_clear()
-    st.stop()
-
-
-def require_login():
-    password = db._secret("APP_PASSWORD")
-    if not password or st.session_state.get("auth_ok"):
-        return
-    st.markdown("## 🔒 Noon Dashboard")
-    with st.form("login"):
-        entered = st.text_input("Password", type="password")
-        if st.form_submit_button("Login"):
-            if hmac.compare_digest(entered, password):
-                st.session_state["auth_ok"] = True
-                st.rerun()
-            st.error("Wrong password")
     st.stop()
 
 

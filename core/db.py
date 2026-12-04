@@ -97,6 +97,15 @@ def _init(engine):
         """CREATE TABLE IF NOT EXISTS sku_map (
             partner_sku TEXT PRIMARY KEY, odoo_ref TEXT, pack_qty INTEGER)""",
         "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)",
+        """CREATE TABLE IF NOT EXISTS users (
+            username TEXT PRIMARY KEY, name TEXT, role TEXT, accounts TEXT, pages TEXT, active INTEGER,
+            pw_hash TEXT, created_at TEXT, last_login TEXT)""",
+        """CREATE TABLE IF NOT EXISTS shipments (
+            shipment_key TEXT PRIMARY KEY, asn TEXT, account TEXT, ship_date TEXT, filename TEXT,
+            created_by TEXT, created_at TEXT, closed INTEGER)""",
+        """CREATE TABLE IF NOT EXISTS shipment_lines (
+            line_key TEXT PRIMARY KEY, shipment_key TEXT, noon_sku TEXT, partner_sku TEXT, qty DOUBLE PRECISION,
+            brand TEXT, family TEXT)""",
     ]
     if engine.dialect.name != "postgresql":
         stmts[0] = stmts[0].replace("SERIAL PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT")
@@ -108,7 +117,8 @@ def _init(engine):
                              "last_vendor": "TEXT", "last_po": "TEXT"},
                 "noon_stock": {"weight": "DOUBLE PRECISION", "volumetric_weight": "DOUBLE PRECISION",
                                "size_tier": "TEXT", "account": "TEXT"},
-                "sales": {"account": "TEXT"}, "transactions": {"account": "TEXT"}, "uploads": {"account": "TEXT"}}
+                "sales": {"account": "TEXT"}, "transactions": {"account": "TEXT"},
+                "uploads": {"account": "TEXT", "uploaded_by": "TEXT"}}
     insp = inspect(engine)
     with engine.begin() as con:
         for table, cols in new_cols.items():
@@ -135,12 +145,12 @@ def execute(sql, **params):
         con.execute(text(sql), params)
 
 
-def save_upload(kind, filename, content, rows, account):
+def save_upload(kind, filename, content, rows, account, uploaded_by=None):
     with get_engine().begin() as con:
         r = con.execute(
-            text("INSERT INTO uploads (kind, filename, rows, uploaded_at, content, account) "
-                 "VALUES (:k, :f, :r, :t, :c, :a) RETURNING id"),
-            dict(k=kind, f=filename, r=rows, t=now(), c=content, a=account),
+            text("INSERT INTO uploads (kind, filename, rows, uploaded_at, content, account, uploaded_by) "
+                 "VALUES (:k, :f, :r, :t, :c, :a, :b) RETURNING id"),
+            dict(k=kind, f=filename, r=rows, t=now(), c=content, a=account, b=uploaded_by),
         )
         return r.scalar()
 

@@ -1,14 +1,14 @@
 import pandas as pd
 import streamlit as st
 
-from core import accounts, calc, ingest, ui
+from core import accounts, auth, calc, ingest, ui
 
-ui.setup("Price Review", "💰")
+ui.setup("Price Review", "💰", page="pricing")
 
 items, products, tx = calc.get_items()
 
-mode = st.radio("مصدر البيانات", ["📅 ملف المبيعات اليومي", "📊 الشهور المحفوظة"], horizontal=True,
-                label_visibility="collapsed")
+modes = (["📅 ملف المبيعات اليومي"] if auth.can("daily") else []) + ["📊 الشهور المحفوظة"]
+mode = st.radio("مصدر البيانات", modes, horizontal=True, label_visibility="collapsed")
 daily_mode = mode.startswith("📅")
 fname = "daily" if daily_mode else "monthly"
 

@@ -3,15 +3,48 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-from core import calc, ui
+from core import accounts, auth, calc, ingest, shipments, ui
 
-ui.setup("Inventory & Forecast", "📦")
+ui.setup("Inventory & Forecast", "📦", page="inventory")
+
+# ---------------------------------------------------------------- uploads (stock file + shipments)
+if auth.can("upload_stock") or auth.can("shipments"):
+    with st.expander("📥 رفع ملف مخزون نون / ملفات الشحنات", expanded=False):
+        c1, c2 = st.columns(2)
+        if auth.can("upload_stock"):
+            with c1:
+                st.markdown("**ملف المخزون** (fbn_inventoryv2_liveinventorydetailedview)")
+                sf = st.file_uploader("stock", type=["csv", "xlsx"], key="stock_file", label_visibility="collapsed")
+                if sf and st.button("حفظ المخزون", key="save_stock"):
+                    try:
+                        raw = ingest.read_file(sf.name, sf.getvalue())
+                        raw.columns = [str(c).strip() for c in raw.columns]
+                        if ingest.detect_kind(raw) != "noon_stock":
+                            raise ValueError("الملف ده مش ملف مخزون نون.")
+                        kind, n = ingest.ingest(sf.name, sf.getvalue(), accounts.current(), auth.username())
+                        st.success(f"اتحفظ {n:,} سطر مخزون بتاريخ النهارده ✓")
+                    except Exception as e:  # show why, do not crash
+                        st.error(str(e))
+        if auth.can("shipments"):
+            with c2:
+                st.markdown("**ملفات الشحنات** (A…PN_products.csv) — كل ملف = شحنة")
+                ship_files = st.file_uploader("shipments", type=["csv", "xlsx"], accept_multiple_files=True,
+                                              key="ship_files", label_visibility="collapsed")
+                ship_day = st.date_input("تاريخ الشحن", pd.Timestamp.now(tz="Asia/Riyadh").date(), key="ship_day")
+                if ship_files and st.button("حفظ الشحنات", key="save_ship"):
+                    for f in ship_files:
+                        try:
+                            asn, n, q = shipments.save_shipment(f.name, f.getvalue(), accounts.current(),
+                                                                ship_day, auth.username())
+                            st.success(f"شحنة **{asn}**: {n} منتج · {q:,} قطعة ✓")
+                        except Exception as e:
+                            st.error(f"{f.name}: {e}")
 
 items, products, tx = calc.get_items()
 stock, snapshot = calc.latest_noon_stock()
 if stock.empty:
     st.info("مفيش ملف مخزون من نون لسه — ارفع ملف **FBN live inventory** (fbn_inventoryv2_liveinventorydetailedview) "
-            "من صفحة **Upload and Odoo**.")
+            "من **📥 رفع ملف مخزون نون / ملفات الشحنات** فوق.")
     st.stop()
 ui.need_data(items)
 
@@ -25,6 +58,10 @@ with st.sidebar:
     horizon = st.slider("Cover period to send for (days)", 7, 90, 30)
     lead = st.number_input("Days to get stock into noon", 0, 90, 7)
     safety = st.number_input("Safety stock (days)", 0, 60, 7)
+    if auth.can("settings"):
+        ld = st.number_input("الشحنة تعتبر متأخرة بعد (يوم)", 1, 60, shipments.late_days())
+        if ld != shipments.late_days():
+            calc.db.set_setting("shipment_late_days", ld)
 
 days = calc.stock_days()
 if len(days) > 1:
@@ -38,6 +75,11 @@ if gap > 1:
     st.warning(f"المبيعات المرفوعة لحد **{end:%d %b %Y}** والمخزون بتاريخ **{snapshot}** (فرق {gap} يوم). "
                "سرعة البيع محسوبة من آخر أيام فيها مبيعات — ارفع مبيعات الفترة الناقصة عشان الحساب يبقى أدق.")
 
+# shipments to noon: what is still on the way is deducted from the suggested quantity
+ship_heads, ship_lines = shipments.tracking(accounts.current(), items, channels)
+in_ship = shipments.open_remaining(ship_lines, ship_heads)
+df["in_shipments"] = df["noon_sku"].map(in_ship).fillna(0)
+df["send_qty"] = (df["send_qty"] - df["in_shipments"]).clip(lower=0)
 df["days_of_cover"] = df["days_of_cover"].replace(np.inf, np.nan)
 active = df[(df["saleable"] > 0) | (df["units_sold"] > 0) | (df["inbound"] > 0)]
 send = df[df["status"] == "Send now"]
@@ -52,6 +94,9 @@ open_ = ui.card_buttons([
     ("oos", "Out of stock & selling", f"{len(oos):,}", "#d64545"),
     ("dead", "No sales (dead stock)", f"{len(dead):,}", "#9aa0a6"),
     ("bad", "Unsellable at noon", f"{int(bad['unsellable'].sum()):,}", "#8e44ad"),
+    ("ship", "🚚 شحنات مفتوحة" + (f" · 🔴 {int((ship_heads['status'] == '🔴 متأخرة').sum())} متأخرة"
+                                   if len(ship_heads) and (ship_heads["status"] == "🔴 متأخرة").any() else ""),
+     f"{int(ship_heads['open'].sum()) if len(ship_heads) else 0:,}", "#2a6fdb"),
 ], key="inv")
 
 num = lambda label, fmt="%.0f": st.column_config.NumberColumn(label, format=fmt)  # noqa: E731
@@ -69,6 +114,7 @@ cfg = {
     "days_of_cover": num("أيام متبقية"),
     "forecast_qty": num(f"توقع {horizon} يوم"),
     "send_qty": num("الكمية المقترح تتبعت"),
+    "in_shipments": num("في شحنات مفتوحة"),
     "cost": num("آخر سعر شراء", "%.2f"),
     "cost_basis": st.column_config.TextColumn("cost from"),
     "stock_value": num("قيمة المخزون"),
@@ -103,7 +149,7 @@ elif open_ in ("send", "oos"):
                f"قيمتها بآخر سعر شراء: **{t['send_value'].sum():,.0f} SAR**")
     title = "🟠 منتجات محتاجة تتبعت لنون دلوقتي" if open_ == "send" else "🔴 منتجات خلصانة في نون وعليها طلب"
     ui.report_table(t, ["partner_sku", "title", "brand", "saleable", "inbound", "last_month_sales", "daily_rate", "days_of_cover",
-                        "send_qty", "cost", "send_value", "last_vendor"],
+                        "in_shipments", "send_qty", "cost", "send_value", "last_vendor"],
                     cfg, f"noon_stock_{open_}", title, search)
 elif open_ == "dead":
     ui.report_table(dead.sort_values("stock_value", ascending=False),
@@ -116,6 +162,49 @@ elif open_ == "bad":
                      "unsellable_value"],
                     cfg, "noon_unsellable", "🟣 مخزون غير قابل للبيع في نون (تالف / منتهي / تحت المراجعة / مرتجع)",
                     search)
+
+elif open_ == "ship":
+    if ship_heads.empty:
+        st.info("لسه مفيش شحنات مسجلة — ارفع ملفات الشحنات من **📥 رفع ملف مخزون نون / ملفات الشحنات** فوق.")
+    else:
+        latest = ship_heads.attrs.get("latest_stock_day")
+        st.markdown(f"#### 🚚 الشحنات لنون · آخر ملف مخزون: **{latest or '—'}** · "
+                    f"متأخرة بعد **{shipments.late_days()} يوم**")
+        st.caption("الاستلام بيتحسب من ملفات المخزون: الزيادة في المتاح للبيع من آخر ملف قبل الشحن "
+                   "+ المباع من ساعتها، وبتتوزع على شحنات المنتج من الأقدم للأحدث. "
+                   "حدّث ملف المخزون عشان الحالة تتحدث.")
+        show_all = st.toggle("اعرض الشحنات المكتملة والمقفولة كمان", value=False, key="ship_all")
+        h = ship_heads if show_all else ship_heads[ship_heads["open"]]
+        ship_cfg = {"asn": st.column_config.TextColumn("رقم الشحنة"), "ship_date": "تاريخ الشحن",
+                    "days": num("أيام"), "skus": num("منتجات"), "done_skus": num("منتجات وصلت"),
+                    "sent": num("مبعوت"), "received": num("مستلم"), "remaining": num("باقي"),
+                    "pct": st.column_config.ProgressColumn("نسبة الاستلام", format="percent", min_value=0,
+                                                           max_value=1),
+                    "status": "الحالة", "created_by": "رفعها"}
+        st.dataframe(h[list(ship_cfg)], hide_index=True, width="stretch", column_config=ship_cfg,
+                     height=min(420, 40 + 35 * max(len(h), 1)))
+        if len(h):
+            key = st.selectbox("افتح شحنة", h["shipment_key"],
+                               format_func=lambda k: f"{h.set_index('shipment_key').loc[k, 'asn']} · "
+                                                     f"{h.set_index('shipment_key').loc[k, 'status']}")
+            ln = ship_lines[ship_lines["shipment_key"] == key].copy()
+            titles = stock.drop_duplicates("noon_sku").set_index("noon_sku")["title"]
+            ln["title"] = ln["noon_sku"].map(titles)
+            ln = ln.sort_values(["line_status", "remaining"], ascending=[False, False])
+            line_cfg = {"partner_sku": "SKU", "title": st.column_config.TextColumn("المنتج", width="large"),
+                        "qty": num("مبعوت"), "received": num("مستلم"), "remaining": num("باقي"),
+                        "inbound_now": num("في الطريق حاليًا"), "line_status": "الحالة"}
+            ui.report_table(ln, list(line_cfg), line_cfg, f"shipment_{key.split(':')[-1]}",
+                            f"منتجات الشحنة {key.split(':')[-1]}", ("partner_sku", "title", "noon_sku"))
+            if auth.can("shipments"):
+                c1, c2 = st.columns(2)
+                closed = int(ship_heads.set_index("shipment_key").loc[key, "closed"] or 0)
+                if c1.button("✔️ اقفل الشحنة يدوي" if not closed else "↩️ افتح الشحنة تاني", key="ship_close"):
+                    shipments.set_closed(key, not closed)
+                    st.rerun()
+                if auth.can("delete") and c2.button("🗑️ امسح الشحنة", key="ship_del"):
+                    shipments.delete_shipment(key)
+                    st.rerun()
 
 st.divider()
 st.plotly_chart(px.bar(active["status"].value_counts().reset_index(), x="status", y="count",
