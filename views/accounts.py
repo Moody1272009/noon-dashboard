@@ -1,4 +1,3 @@
-import pandas as pd
 import streamlit as st
 
 from core import accounts, auth, calc, db, ui
@@ -6,19 +5,15 @@ from core import accounts, auth, calc, db, ui
 ui.setup("Noon Dashboard", "🟡", home=True)
 st.markdown("### اختار الحساب")
 
-uploads = db.read("SELECT account, kind, MAX(uploaded_at) AS last FROM uploads GROUP BY account, kind")
-stock = db.read("SELECT account, MAX(substr(snapshot_at, 1, 10)) AS d FROM noon_stock GROUP BY account")
+@st.cache_data(ttl=3600, show_spinner=False)
+def account_info(version):
+    """Light info only (one query each, cached) — sales are calculated when an account is opened."""
+    up = db.read("SELECT account, kind, MAX(uploaded_at) AS last FROM uploads GROUP BY account, kind")
+    stk = db.read("SELECT account, MAX(substr(snapshot_at, 1, 10)) AS d FROM noon_stock GROUP BY account")
+    return up, stk
 
 
-def summary(acc):
-    items, _, _ = calc.get_items(acc)
-    if items.empty:
-        return None
-    month = items["month"].max()
-    m = items[items["month"] == month]
-    net = m["net_sales"].sum()
-    return {"month": month, "sales": m["sales"].sum(), "profit": m["profit"].sum(),
-            "margin": m["profit"].sum() / net * 100 if net else 0, "units": int(m["units"].sum())}
+uploads, stock = account_info(calc.data_version())
 
 
 mine = {a: n for a, n in accounts.ACCOUNTS.items() if a in auth.allowed_accounts()}
@@ -34,20 +29,13 @@ PAGE_FILES = {"dashboard": "views/dashboard.py", "inventory": "views/inventory.p
 cols = st.columns(len(mine))
 current = accounts.current()
 for col, (acc, name) in zip(cols, mine.items()):
-    s = summary(acc)
     up = uploads[uploads["account"] == acc].set_index("kind")["last"]
     stock_day = stock.loc[stock["account"] == acc, "d"]
     with col.container(border=True):
         st.markdown(f"### {'✅ ' if acc == current else '🏪 '}{name}")
         st.caption(f"حساب نون {acc}")
-        if s:
-            a, b = st.columns(2)
-            a.metric(f"مبيعات {s['month']}", f"{s['sales']:,.0f}")
-            b.metric("الربح", f"{s['profit']:,.0f}", f"{s['margin']:.1f}% هامش", delta_color="off")
-            st.caption(f"قطع مباعة: {s['units']:,}")
-        else:
-            st.info("لسه مفيش مبيعات مرفوعة")
         st.caption(f"آخر رفع مبيعات: {str(up.get('sales', '—'))[:10]}  \n"
+                   f"آخر Transaction View: {str(up.get('transactions', '—'))[:10]}  \n"
                    f"آخر مخزون: {stock_day.iloc[0] if len(stock_day) and stock_day.iloc[0] else '—'}")
         if st.button(f"ادخل على {name} ←", key=f"acc_{acc}", type="primary", width="stretch"):
             accounts.select(acc)
