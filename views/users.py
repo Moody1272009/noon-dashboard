@@ -17,7 +17,7 @@ with st.expander("ℹ️ الأدوار والصلاحيات"):
 | الدور | الصفحات | يقدر يعمل |
 |---|---|---|
 | **Admin** | كل الصفحات + المستخدمين | كل حاجة: المستخدمين، Sync مع Odoo، مسح الملفات، الإعدادات |
-| **Manager** | كل الصفحات | رفع المبيعات/المخزون/Transaction View/الشحنات، الملف اليومي، SKU mapping |
+| **Manager** | Inventory + Pricing + Upload (من غير Noon Dashboard) | رفع المبيعات/المخزون/Transaction View/الشحنات، الملف اليومي، SKU mapping |
 | **Pricing** | Noon Dashboard + Pricing | الملف اليومي في Pricing |
 | **Warehouse / شحنات** | Inventory | رفع ملف المخزون والشحنات |
 | **Viewer** | الصفحات اللي تختارها | مشاهدة بس |
