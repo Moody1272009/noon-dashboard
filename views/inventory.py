@@ -192,8 +192,17 @@ elif open_ == "ship":
                                format_func=lambda k: f"{h.set_index('shipment_key').loc[k, 'asn']} · "
                                                      f"{h.set_index('shipment_key').loc[k, 'status']}")
             ln = ship_lines[ship_lines["shipment_key"] == key].copy()
+            # name: noon stock file first, then the matched Odoo product, then the sales files
             titles = stock.drop_duplicates("noon_sku").set_index("noon_sku")["title"]
             ln["title"] = ln["noon_sku"].map(titles)
+            if len(products):
+                mp = calc.match_products(ln["partner_sku"], products, calc._sku_map(calc.data_version()))
+                odoo_names = mp.merge(products[["odoo_id", "name"]], on="odoo_id", how="left") \
+                    .drop_duplicates("partner_sku").set_index("partner_sku")["name"]
+                ln["title"] = ln["title"].fillna(ln["partner_sku"].map(odoo_names))
+            if len(items):
+                sale_names = items.drop_duplicates("partner_sku").set_index("partner_sku")["product_name"]
+                ln["title"] = ln["title"].fillna(ln["partner_sku"].map(sale_names))
             ln = ln.sort_values(["line_status", "remaining"], ascending=[False, False])
             line_cfg = {"partner_sku": "SKU", "title": st.column_config.TextColumn("المنتج", width="large"),
                         "qty": num("مبعوت"), "received": num("مستلم"), "remaining": num("باقي"),
