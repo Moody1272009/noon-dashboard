@@ -22,9 +22,9 @@ PAGES = {
 ROLES = {
     "admin": {"label": "Admin", "pages": list(PAGES) + ["users"],
               "actions": {"upload", "upload_stock", "shipments", "daily", "sku_map", "odoo_sync", "delete",
-                          "settings", "users"}},
+                          "settings", "users", "stock_settings"}},
     "manager": {"label": "Manager", "pages": ["inventory", "pricing", "upload"],
-                "actions": {"upload", "upload_stock", "shipments", "daily", "sku_map"}},
+                "actions": {"upload", "upload_stock", "shipments", "daily", "sku_map", "stock_settings"}},
     "pricing": {"label": "Pricing", "pages": ["dashboard", "pricing"], "actions": {"daily"}},
     "warehouse": {"label": "Warehouse / شحنات", "pages": ["inventory"], "actions": {"upload_stock", "shipments"}},
     "viewer": {"label": "Viewer", "pages": None, "actions": set()},  # pages chosen per user

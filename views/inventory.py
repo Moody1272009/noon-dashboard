@@ -56,8 +56,18 @@ with st.sidebar:
                               help="Express و Supermall بيتشحنوا من مخازن نون. Market بيتشحن من مخزنك.")
     window = st.slider("Sales history to use (days)", 7, 90, 30)
     horizon = st.slider("Cover period to send for (days)", 7, 90, 30)
-    lead = st.number_input("Days to get stock into noon", 0, 90, 7)
-    safety = st.number_input("Safety stock (days)", 0, 60, 7)
+    # saved for everyone; only Admin / Manager can change them
+    can_edit = auth.can("stock_settings")
+    saved_lead = int(calc.db.get_setting("stock_lead_days", 7))
+    saved_safety = int(calc.db.get_setting("stock_safety_days", 7))
+    lead = st.number_input("Days to get stock into noon", 0, 90, saved_lead, disabled=not can_edit,
+                           help=None if can_edit else "بيعدّلها الأدمن أو المدير")
+    if can_edit and lead != saved_lead:
+        calc.db.set_setting("stock_lead_days", lead)
+    safety = st.number_input("Safety stock (days)", 0, 60, saved_safety, disabled=not can_edit,
+                             help=None if can_edit else "بيعدّلها الأدمن أو المدير")
+    if can_edit and safety != saved_safety:
+        calc.db.set_setting("stock_safety_days", safety)
     if auth.can("settings"):
         ld = st.number_input("الشحنة تعتبر متأخرة بعد (يوم)", 1, 60, shipments.late_days())
         if ld != shipments.late_days():
