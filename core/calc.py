@@ -382,6 +382,51 @@ def daily_pricing(daily, items, products, sku_map, target_margin):
     return g
 
 
+# ---------------------------------------------------------------- Price Comp (noon price recommendations)
+PRICE_COMP_FEE = 0.20  # Health & Nutrition flat rate: 20% of the price incl VAT, the fee itself ex VAT
+PRICE_COMP_COLS = {"Psku", "Offer Price", "Reco Price"}
+
+
+def price_comp(raw, products, sku_map, target_margin):
+    """noon price-recommendation file (in memory only): profit at current and recommended price, break-even."""
+    d = raw.copy()
+    d.columns = [str(c).strip() for c in d.columns]
+    g = pd.DataFrame({
+        "partner_sku": d["Psku"].astype(str).str.strip().str.replace(r"\.0$", "", regex=True),
+        "noon_sku": d.get("SKU"), "title": d.get("Title En"), "brand": d.get("Brand Code"),
+        "product_type": d.get("Product Type"), "priority": d.get("Action"),
+        "comp_seller": d.get("Comp Bb Seller Name"), "comp_link": d.get("Comp Link"),
+        "comp_price": pd.to_numeric(d.get("Comp Price"), errors="coerce"),
+        "offer_price": pd.to_numeric(d["Offer Price"], errors="coerce"),
+        "reco_price": pd.to_numeric(d["Reco Price"], errors="coerce"),
+    })
+    g["comp_link"] = g["comp_link"].map(lambda u: None if pd.isna(u) else (u if str(u).startswith("http")
+                                                                            else "https://" + str(u)))
+    m = match_products(g["partner_sku"], products, sku_map)
+    g = g.merge(m, on="partner_sku", how="left")
+    p = apply_cost(products).set_index("odoo_id") if len(products) else None
+    g["pack_qty"] = g["pack_qty"].fillna(1)
+    g["cost"] = (g["odoo_id"].map(p["eff_cost"]) if p is not None else np.nan) * g["pack_qty"]
+    g["cost_basis"] = g["odoo_id"].map(p["cost_basis"]).fillna("Missing") if p is not None else "Missing"
+    g["tax_rate"] = (g["odoo_id"].map(p["tax_rate"]) if p is not None else np.nan)
+    g["tax_rate"] = pd.to_numeric(g["tax_rate"], errors="coerce").fillna(DEFAULT_TAX)
+    g["odoo_name"] = g["odoo_id"].map(p["name"]) if p is not None else None
+    g.loc[g["cost"] <= 0, "cost"] = np.nan
+
+    t, C, f = g["tax_rate"], g["cost"], PRICE_COMP_FEE
+    for col, price in [("now", g["offer_price"]), ("reco", g["reco_price"])]:
+        g[f"fee_{col}"] = f * price
+        g[f"profit_{col}"] = price / (1 + t) - f * price - C
+        g[f"margin_{col}"] = g[f"profit_{col}"] / (price / (1 + t))
+    denom = 1 / (1 + t) - f
+    g["break_even_price"] = C / denom
+    g["target_price"] = C / (denom - target_margin / (1 + t))
+    g["reco_minus_be"] = g["reco_price"] - g["break_even_price"]
+    g["reco_ok"] = np.select([C.isna(), g["profit_reco"] >= 0], ["⚪ مفيش تكلفة", "✅ ينفع"], "❌ هتخسر")
+    g["drop_pct"] = g["reco_price"] / g["offer_price"] - 1
+    return g
+
+
 # ---------------------------------------------------------------- stock forecast
 SELLABLE = {"saleable"}
 INBOUND = {"in_transit", "inbound_ps", "inbound"}

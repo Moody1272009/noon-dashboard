@@ -7,10 +7,84 @@ ui.setup("Price Review", "💰", page="pricing")
 
 items, products, tx = calc.get_items()
 
+PRICE_COMP = "🏷️ Price Comp"
 modes = (["📅 ملف المبيعات اليومي"] if auth.can("daily") else []) + ["📊 الشهور المحفوظة"]
+if accounts.current() == "122300" and auth.can("price_comp"):
+    modes.append(PRICE_COMP)
 mode = st.radio("مصدر البيانات", modes, horizontal=True, label_visibility="collapsed")
 daily_mode = mode.startswith("📅")
 fname = "daily" if daily_mode else "monthly"
+
+# ---------------------------------------------------------------- Price Comp (noon recommended prices)
+if mode == PRICE_COMP:
+    target = st.sidebar.slider("Target profit margin %", 0, 40, 15) / 100
+    up = st.file_uploader("ارفع ملف أسعار نون المقترحة (122300.xlsx …)", type=["xlsx", "csv"], key="pc_file")
+    st.caption("🔒 الملف بيتحلل في الذاكرة بس — **مش بيتحفظ**. الرسوم: **20% من السعر شامل الضريبة** "
+               "(Health & Nutrition، الرسوم نفسها بدون ضريبة). التكلفة: آخر سعر شراء من Odoo (وادي عناية).")
+    if up is None:
+        st.info("ارفع الملف عشان تظهر المقارنة.")
+        st.stop()
+    try:
+        raw = ingest.read_file(up.name, up.getvalue())
+        raw.columns = [str(c).strip() for c in raw.columns]
+        if not calc.PRICE_COMP_COLS <= set(raw.columns):
+            st.error("الملف لازم يكون فيه الأعمدة: Psku و Offer Price و Reco Price.")
+            st.stop()
+        if "ID Partner" in raw and raw["ID Partner"].dropna().astype(str).str.replace(r"\.0$", "", regex=True) \
+                .ne(accounts.current()).any():
+            st.warning("فيه صفوف في الملف تبع حساب تاني غير Wadi Enaya.")
+    except Exception as e:  # show why
+        st.error(f"مش قادر أقرا الملف: {e}")
+        st.stop()
+    pc = calc.price_comp(raw, products, calc._sku_map(calc.data_version()), target)
+    if "priority" in pc and pc["priority"].notna().any():
+        pr = sorted(pc["priority"].dropna().unique())
+        sel = st.sidebar.multiselect("Priority", pr, default=pr, key="pc_prio")
+        pc = pc[pc["priority"].isin(sel)]
+    ok = pc["reco_ok"] == "✅ ينفع"
+    loss = pc["reco_ok"] == "❌ هتخسر"
+    nocost = pc["reco_ok"] == "⚪ مفيش تكلفة"
+    open_pc = ui.card_buttons([
+        ("all", "كل المنتجات", f"{len(pc):,}", "#2a6fdb"),
+        ("ok", "✅ ينفع ننزل لسعر نون", f"{int(ok.sum()):,}", "#1e9e5a"),
+        ("loss", "❌ هنخسر بسعر نون", f"{int(loss.sum()):,}", "#d64545"),
+        ("nocost", "مالهاش تكلفة", f"{int(nocost.sum()):,}", "#8e44ad"),
+    ], key="pc", default="all")
+    m2 = lambda label: st.column_config.NumberColumn(label, format="%.2f")  # noqa: E731
+    pct = lambda label: st.column_config.NumberColumn(label, format="percent")  # noqa: E731
+    pc_cfg = {
+        "partner_sku": st.column_config.TextColumn("Psku"), "title": st.column_config.TextColumn("المنتج", width="large"),
+        "brand": "brand", "priority": "Priority",
+        "cost": m2("التكلفة (آخر سعر شراء)"), "tax_rate": pct("الضريبة"),
+        "offer_price": m2("سعرك الحالي"), "profit_now": m2("الربح بالحالي"), "margin_now": pct("الهامش بالحالي"),
+        "reco_price": m2("سعر نون المقترح"), "drop_pct": pct("التخفيض"),
+        "fee_reco": m2("رسوم 20% بالمقترح"), "profit_reco": m2("الربح بالمقترح"), "margin_reco": pct("الهامش بالمقترح"),
+        "reco_ok": "ينفع؟", "break_even_price": m2("سعر التعادل"), "reco_minus_be": m2("المقترح − التعادل"),
+        "target_price": m2(f"السعر لهامش {target:.0%}"),
+        "comp_seller": "المنافس", "comp_link": st.column_config.LinkColumn("لينك المنافس", display_text="فتح"),
+        "match_type": "ربط من", "pack_qty": st.column_config.NumberColumn("قطع/باكدج", format="%g"),
+    }
+    cols_main = ["partner_sku", "title", "brand", "priority", "cost", "offer_price", "profit_now", "margin_now",
+                 "reco_price", "drop_pct", "profit_reco", "margin_reco", "reco_ok", "break_even_price",
+                 "reco_minus_be", "target_price", "comp_seller", "comp_link"]
+    srch = ("partner_sku", "title", "brand", "noon_sku", "comp_seller")
+    if open_pc == "all":
+        ui.report_table(pc.sort_values("reco_minus_be"), cols_main, pc_cfg, "price_comp_all",
+                        "كل المنتجات — السعر الحالي مقابل سعر نون المقترح", srch)
+    elif open_pc == "ok":
+        ui.report_table(pc[ok].sort_values("margin_reco", ascending=False), cols_main, pc_cfg, "price_comp_ok",
+                        "✅ منتجات ينفع تنزل لسعر نون المقترح وتفضل كسبان", srch)
+    elif open_pc == "loss":
+        st.caption("لو عايز تنزل لأقل سعر من غير خسارة، استخدم **سعر التعادل**. "
+                   "‘المقترح − التعادل’ بالسالب = سعر نون أقل من التعادل بالمبلغ ده.")
+        ui.report_table(pc[loss].sort_values("reco_minus_be"), cols_main, pc_cfg, "price_comp_loss",
+                        "❌ منتجات هتخسر لو نزلت لسعر نون المقترح", srch)
+    elif open_pc == "nocost":
+        ui.report_table(pc[nocost], ["partner_sku", "title", "brand", "priority", "offer_price", "reco_price",
+                                     "match_type"], pc_cfg, "price_comp_no_cost",
+                        "منتجات مالهاش آخر سعر شراء في Odoo", srch)
+        st.caption("اربطها من **Upload and Odoo → SKU mapping** أو ضيفها في جدول Noon Sales في Odoo.")
+    st.stop()
 
 if daily_mode:
     target = st.sidebar.slider("Target profit margin %", 0, 40, 15) / 100
