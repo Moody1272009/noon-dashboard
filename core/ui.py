@@ -78,7 +78,7 @@ def check_database():
     st.stop()
 
 
-def card_buttons(cards, key, default=None):
+def card_buttons(cards, key, default=None, per_row=None):
     """A row of KPI boxes that work as buttons. cards = [(id, label, value, color)].
     Clicking a box opens its report below the row; clicking it again closes it. Returns the open id."""
     state = f"{key}_open"
@@ -96,7 +96,10 @@ def card_buttons(cards, key, default=None):
         .st-key-{key}_{cid} button p {{ font-size:14px; color:#555; margin:0; line-height:1.35; text-align:left; }}
         .st-key-{key}_{cid} button p strong {{ font-size:26px; color:{color}; font-weight:700; }}""")
     st.markdown(f"<style>{''.join(css)}</style>", unsafe_allow_html=True)
-    cols = st.columns(len(cards))
+    per_row = per_row or len(cards)
+    cols = []
+    for i in range(0, len(cards), per_row):
+        cols += st.columns(per_row)[:len(cards[i:i + per_row])]
     for col, (cid, label, value, _) in zip(cols, cards):
         arrow = "▾" if st.session_state[state] == cid else "▸"
         if col.button(f"{label} {arrow}  \n**{value}**", key=f"{key}_{cid}", width="stretch"):

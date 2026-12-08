@@ -106,6 +106,15 @@ def _init(engine):
         """CREATE TABLE IF NOT EXISTS shipment_lines (
             line_key TEXT PRIMARY KEY, shipment_key TEXT, noon_sku TEXT, partner_sku TEXT, qty DOUBLE PRECISION,
             brand TEXT, family TEXT)""",
+        # small summary of the daily sales export (one row per item, no file kept); feeds the stock forecast
+        """CREATE TABLE IF NOT EXISTS daily_sales (
+            row_key TEXT PRIMARY KEY, account TEXT, item_nr TEXT, order_day TEXT, partner_sku TEXT, noon_sku TEXT,
+            fulfillment TEXT, status TEXT, offer_price DOUBLE PRECISION, brand TEXT, family TEXT,
+            upload_id INTEGER)""",
+        # noon GRN (goods received) per ASN and SKU
+        """CREATE TABLE IF NOT EXISTS grn_lines (
+            line_key TEXT PRIMARY KEY, account TEXT, asn TEXT, warehouse TEXT, grn_date TEXT, noon_sku TEXT,
+            partner_sku TEXT, qty DOUBLE PRECISION, upload_id INTEGER)""",
     ]
     if engine.dialect.name != "postgresql":
         stmts[0] = stmts[0].replace("SERIAL PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT")
@@ -118,6 +127,8 @@ def _init(engine):
                 "noon_stock": {"weight": "DOUBLE PRECISION", "volumetric_weight": "DOUBLE PRECISION",
                                "size_tier": "TEXT", "account": "TEXT"},
                 "sales": {"account": "TEXT"}, "transactions": {"account": "TEXT"},
+                "shipments": {"warehouse": "TEXT", "delivery_date": "TEXT", "qty_expected": "DOUBLE PRECISION",
+                              "qty_delivered": "DOUBLE PRECISION", "grn_date": "TEXT", "source": "TEXT"},
                 "uploads": {"account": "TEXT", "uploaded_by": "TEXT"}}
     insp = inspect(engine)
     with engine.begin() as con:
@@ -183,7 +194,7 @@ def replace_table(df, table):
 
 def delete_upload(upload_id):
     with get_engine().begin() as con:
-        for t in ("sales", "transactions", "noon_stock"):
+        for t in ("sales", "transactions", "noon_stock", "daily_sales", "grn_lines"):
             con.execute(text(f"DELETE FROM {t} WHERE upload_id = :i"), dict(i=upload_id))
         con.execute(text("DELETE FROM uploads WHERE id = :i"), dict(i=upload_id))
     changed()

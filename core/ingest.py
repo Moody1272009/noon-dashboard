@@ -176,3 +176,28 @@ def ingest(name, content, account, uploaded_by=None):
     loader = {"sales": load_sales, "transactions": load_transactions, "noon_stock": load_noon_stock}[kind]
     n = loader(df, upload_id, account)
     return kind, n
+
+
+# ---------------------------------------------------------------- daily sales summary (no file kept)
+DAILY_KEEP_DAYS = 200
+LOST = {"Cancelled", "Could Not Be Delivered", "CIR"}
+
+
+def save_daily(raw, filename, account, uploaded_by=None):
+    """Keep a small per-item summary of the daily sales export for the stock forecast.
+    The file itself is not stored. Re-uploading the same items updates their status."""
+    f = sales_frame(raw)
+    f = f[pd.to_datetime(f["order_ts"], errors="coerce").notna()]
+    if f.empty:
+        return 0, None, None
+    upload_id = db.save_upload("daily_sales", filename, None, len(f), account, uploaded_by)
+    out = pd.DataFrame({
+        "row_key": account + ":" + f["item_nr"].astype(str),
+        "account": account, "item_nr": f["item_nr"], "order_day": f["order_ts"].str[:10],
+        "partner_sku": f["partner_sku"], "noon_sku": f["noon_sku"].astype(str).str.strip(),
+        "fulfillment": f["fulfillment"], "status": f["status"], "offer_price": f["offer_price"],
+        "brand": f["brand"], "family": f["family"], "upload_id": upload_id})
+    n = db.upsert(out, "daily_sales", "row_key")
+    cutoff = (pd.Timestamp.now(tz="Asia/Riyadh") - pd.Timedelta(days=DAILY_KEEP_DAYS)).strftime("%Y-%m-%d")
+    db.execute("DELETE FROM daily_sales WHERE account = :a AND order_day < :c", a=account, c=cutoff)
+    return n, out["order_day"].min(), out["order_day"].max()

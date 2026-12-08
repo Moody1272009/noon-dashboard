@@ -90,8 +90,8 @@ if daily_mode:
     target = st.sidebar.slider("Target profit margin %", 0, 40, 10) / 100
     up = st.file_uploader("ارفع ملف المبيعات اليومي من نون (sales_export … csv / xlsx)", type=["csv", "xlsx"],
                           key="daily_file")
-    st.caption("🔒 الملف ده بيتحلل في الذاكرة بس — **مش بيتحفظ** في قاعدة البيانات ومش بيأثر على باقي الصفحات. "
-               "بيختفي لما تقفل الصفحة أو تعمل Refresh.")
+    st.caption("🔒 الملف نفسه **مش بيتحفظ** ومش بيأثر على الداشبورد والأرباح. بيتحفظ بس ملخص صغير "
+               "(الصنف · اليوم · القناة · الحالة · السعر) عشان سرعة البيع في صفحة المخزون تبقى محدّثة.")
     if up is None:
         st.info("ارفع ملف اليوم عشان تظهر التقارير.")
         st.stop()
@@ -107,6 +107,12 @@ if daily_mode:
                      "ارجع للحسابات وافتح الحساب الصح.")
             st.stop()
         daily = ingest.sales_frame(raw)
+        import hashlib
+        fkey = "daily_saved_" + hashlib.sha1(up.getvalue()).hexdigest()
+        if fkey not in st.session_state:  # save the summary once per file
+            n, d0, d1 = ingest.save_daily(raw, up.name, accounts.current(), auth.username())
+            st.session_state[fkey] = True
+            st.toast(f"اتحفظ ملخص {n:,} قطعة ({d0} → {d1}) لصفحة المخزون")
     except Exception as e:  # show the reason instead of a crash
         st.error(f"مش قادر أقرا الملف: {e}")
         st.stop()

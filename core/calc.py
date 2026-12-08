@@ -463,23 +463,144 @@ def _stock(version, account, day):
     return df[df["upload_id"] == df["upload_id"].max()]
 
 
-def forecast_cached(account, day, channels, window_days, horizon_days, lead_days, safety_days):
+def forecast_cached(account, day, channels, window_days, horizon_days, lead_days, safety_days, short_weight=0.6):
     """noon_stock_forecast for the open account, cached until data or settings change."""
     return _forecast(data_version(), account, day, tuple(channels), window_days, horizon_days, lead_days,
-                     safety_days)
+                     safety_days, short_weight)
 
 
 @st.cache_data(ttl=3600, show_spinner="بيحسب المخزون…", max_entries=30)
-def _forecast(version, account, day, channels, window_days, horizon_days, lead_days, safety_days):
+def _forecast(version, account, day, channels, window_days, horizon_days, lead_days, safety_days, short_weight):
     items, products, _ = get_items(account)
     stock, _ = latest_noon_stock(day, account)
+    dem = demand(account)
+    snaps = saleable_by_day(account)
     df, start, end = noon_stock_forecast(items, products, stock, list(channels), window_days, horizon_days,
-                                         lead_days, safety_days)
+                                         lead_days, safety_days, dem, snaps, short_weight)
     return df, start, end, dict(df.attrs)
 
 
-def noon_stock_forecast(items, products, stock, channels, window_days, horizon_days, lead_days, safety_days):
-    """One row per noon SKU from the latest noon (FBN) inventory file. Odoo quantities are not used;
+# ---------------------------------------------------------------- demand (monthly sales + daily summary)
+def demand(account=None):
+    """Ordered units per item (not cancelled / returned), from the monthly sales files plus the daily
+    sales summary for items the monthly files do not have yet. Columns: order_day, noon_sku, partner_sku,
+    fulfillment, offer_price, brand, family, title, source."""
+    return _demand(data_version(), _acc(account))
+
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=12)
+def _demand(version, account):
+    items, _, _ = get_items(account)
+    cols = ["item_nr", "order_day", "noon_sku", "partner_sku", "fulfillment", "offer_price", "brand", "family",
+            "title", "source"]
+    parts = []
+    if len(items):
+        m = items[~items["status"].isin(LOST_STATUSES)]
+        parts.append(pd.DataFrame({"item_nr": m["item_nr"], "order_day": m["order_date"],
+                                   "noon_sku": m["noon_sku"], "partner_sku": m["partner_sku"],
+                                   "fulfillment": m["fulfillment"], "offer_price": m["offer_price"],
+                                   "brand": m["brand"], "family": m["family"], "title": m["product_name"],
+                                   "source": "monthly"}))
+    d = db.read("SELECT * FROM daily_sales WHERE account = :a", a=account)
+    if len(d):
+        d = d[~d["status"].isin(LOST_STATUSES)]
+        if parts:
+            d = d[~d["item_nr"].isin(parts[0]["item_nr"])]
+        start = data_start()
+        d["order_day"] = pd.to_datetime(d["order_day"], errors="coerce")
+        if start is not None:
+            d = d[d["order_day"] >= pd.Timestamp(start)]
+        parts.append(d.assign(title=None, source="daily")[cols])
+    if not parts:
+        return pd.DataFrame(columns=cols)
+    out = pd.concat(parts, ignore_index=True)
+    out["order_day"] = pd.to_datetime(out["order_day"]).dt.normalize()
+    return out
+
+
+def saleable_by_day(account=None):
+    return _saleable_by_day(data_version(), _acc(account))
+
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=12)
+def _saleable_by_day(version, account):
+    """Per stock day (last upload of the day) and noon SKU: saleable, inbound, unsellable and total qty."""
+    s = db.read("SELECT substr(snapshot_at, 1, 10) AS day, upload_id, noon_sku, partner_sku, inventory_type, qty "
+                "FROM noon_stock WHERE account = :a", a=account)
+    if s.empty:
+        return pd.DataFrame(columns=["day", "noon_sku", "partner_sku", "saleable", "inbound", "unsellable",
+                                     "total"])
+    s = s[s["upload_id"] == s.groupby("day")["upload_id"].transform("max")]
+    b = np.select([s["inventory_type"].isin(SELLABLE), s["inventory_type"].isin(INBOUND)],
+                  ["saleable", "inbound"], "unsellable")
+    for c in ["saleable", "inbound", "unsellable"]:
+        s[c] = np.where(b == c, s["qty"], 0.0)
+    g = s.groupby(["day", "noon_sku"], as_index=False).agg(
+        partner_sku=("partner_sku", "first"), saleable=("saleable", "sum"), inbound=("inbound", "sum"),
+        unsellable=("unsellable", "sum"))
+    g["total"] = g["saleable"] + g["inbound"] + g["unsellable"]
+    g["day"] = pd.to_datetime(g["day"])
+    return g
+
+
+def _rates(sold_by_day, oos, days):
+    """units, in-stock days and rate per SKU over the given days."""
+    cols = [d for d in days if d in sold_by_day.columns]
+    units = sold_by_day[cols].sum(axis=1) if cols else pd.Series(0.0, index=sold_by_day.index)
+    ocols = [d for d in days if d in oos.columns]
+    n_oos = oos[ocols].sum(axis=1) if ocols else pd.Series(0, index=oos.index)
+    return units, n_oos
+
+
+def sales_rates(dem, snaps, channels, end, window_days, short_weight, keys):
+    """Daily sales rate per noon SKU, counting only days the SKU was in stock at noon.
+    A day is out of stock when that day's stock file shows 0 saleable and nothing sold that day.
+    rate = short_weight x rate(last 7 days) + (1 - short_weight) x rate(window); falls back to 90 days
+    when the SKU was in stock less than 3 days of the window."""
+    first = dem["order_day"].min() if len(dem) else end
+    sold = dem[dem["fulfillment"].isin(channels)]
+    sold = sold[sold["order_day"] <= end]
+    piv = sold.groupby(["noon_sku", "order_day"]).size().unstack(fill_value=0)
+    piv = piv.reindex(index=pd.Index(keys).union(piv.index), fill_value=0)
+    snap_days = sorted(d for d in snaps["day"].unique() if d <= end) if len(snaps) else []
+    if snap_days:
+        sal = snaps[snaps["day"].isin(snap_days)].pivot_table(index="noon_sku", columns="day", values="saleable",
+                                                               aggfunc="sum").reindex(piv.index).fillna(0)
+        sold_on = piv.reindex(columns=snap_days, fill_value=0)
+        oos = ((sal.reindex(columns=snap_days, fill_value=0) <= 0) & (sold_on <= 0)).astype(int)
+    else:
+        oos = pd.DataFrame(index=piv.index)
+
+    def span(n):
+        start = max(end - pd.Timedelta(days=n - 1), first)
+        return list(pd.date_range(start, end)), start
+
+    out = pd.DataFrame(index=piv.index)
+    res = {}
+    for name, n in [("short", 7), ("long", window_days), ("fallback", 90)]:
+        days, start = span(n)
+        units, n_oos = _rates(piv, oos, days)
+        in_stock = (len(days) - n_oos).clip(lower=0)
+        res[name] = (units, in_stock, len(days), start)
+    u_l, in_l, n_l, start_l = res["long"]
+    u_s, in_s, n_s, _ = res["short"]
+    u_f, in_f, n_f, _ = res["fallback"]
+    rate_l = np.where(in_l >= 3, u_l / in_l.replace(0, np.nan), np.where(in_f >= 3, u_f / in_f.replace(0, np.nan),
+                                                                         u_l / max(n_l, 1)))
+    rate_l = pd.Series(rate_l, index=piv.index).fillna(0)
+    rate_s = (u_s / in_s.replace(0, np.nan)).where(in_s >= 3)
+    out["units_sold"] = u_l
+    out["oos_days"] = n_l - in_l
+    out["rate_long"] = rate_l
+    out["rate_7"] = rate_s
+    out["daily_rate"] = np.where(rate_s.notna(), short_weight * rate_s.fillna(0) + (1 - short_weight) * rate_l,
+                                 rate_l)
+    return out, start_l, n_l
+
+
+def noon_stock_forecast(items, products, stock, channels, window_days, horizon_days, lead_days, safety_days,
+                        dem=None, snaps=None, short_weight=0.6):
+    """One row per noon SKU from the selected noon (FBN) inventory file. Odoo quantities are not used;
     Odoo only supplies the last purchase price (stock value) and last vendor."""
     st_ = stock.copy()
     st_["bucket"] = np.select([st_["inventory_type"].isin(SELLABLE), st_["inventory_type"].isin(INBOUND)],
@@ -495,25 +616,33 @@ def noon_stock_forecast(items, products, stock, channels, window_days, horizon_d
         unsellable_reasons=("inventory_type", lambda x: ", ".join(sorted(set(x) - SELLABLE - INBOUND))))
     df = info.join(piv[["saleable", "inbound", "unsellable"]])
 
-    # sales velocity from the channels that ship from noon's warehouses
-    end = items["order_date"].max()
-    start = max(end - pd.Timedelta(days=window_days - 1), items["order_date"].min())
-    days_used = (end - start).days + 1  # never divide by days that have no uploaded sales
-    recent = items[(items["units"] > 0) & (items["order_date"] >= start) & items["fulfillment"].isin(channels)]
-    by_noon = recent.groupby("noon_sku")["units"].sum()
-    by_partner = recent.groupby("partner_sku")["units"].sum()
-    df["units_sold"] = df.index.map(by_noon)
-    df["units_sold"] = df["units_sold"].fillna(df["partner_sku"].map(by_partner)).fillna(0)
+    # sales: monthly files + daily summary, channels that ship from noon's warehouses
+    if dem is None:
+        dem = demand()
+    if snaps is None:
+        snaps = saleable_by_day()
+    dem = dem[dem["noon_sku"].notna()]
+    today = pd.Timestamp.now(tz="Asia/Riyadh").tz_localize(None).normalize()
+    end = dem["order_day"].max() if len(dem) else today - pd.Timedelta(days=1)
+    if end >= today:  # today is not over yet
+        end = today - pd.Timedelta(days=1)
+    ch = dem[dem["fulfillment"].isin(channels) & (dem["order_day"] <= end)]
     # SKUs that sold but have no row in the stock file are out of stock at noon
-    missing = set(by_noon.index) - set(df.index)
+    recent_skus = set(ch.loc[ch["order_day"] >= end - pd.Timedelta(days=window_days - 1), "noon_sku"])
+    missing = sorted(recent_skus - set(df.index))
     if missing:
-        names = recent.drop_duplicates("noon_sku").set_index("noon_sku")
+        names = ch.sort_values("source", ascending=False).drop_duplicates("noon_sku").set_index("noon_sku")
         extra = pd.DataFrame({
-            "partner_sku": names.loc[list(missing), "partner_sku"],
-            "title": names.loc[list(missing), "product_name"], "brand": names.loc[list(missing), "brand"],
-            "family": names.loc[list(missing), "family"], "warehouses": 0, "unsellable_reasons": "",
-            "saleable": 0.0, "inbound": 0.0, "unsellable": 0.0, "units_sold": by_noon.loc[list(missing)]})
+            "partner_sku": names.loc[missing, "partner_sku"], "title": names.loc[missing, "title"],
+            "brand": names.loc[missing, "brand"], "family": names.loc[missing, "family"], "warehouses": 0,
+            "unsellable_reasons": "", "saleable": 0.0, "inbound": 0.0, "unsellable": 0.0}, index=missing)
         df = pd.concat([df, extra])
+    rates, start, days_used = sales_rates(ch, snaps, channels, end, window_days, short_weight, df.index)
+    df = df.join(rates[["units_sold", "oos_days", "rate_7", "rate_long", "daily_rate"]])
+    for c in ["units_sold", "oos_days", "rate_long", "daily_rate"]:
+        df[c] = df[c].fillna(0)
+    df["avg_price"] = df.index.map(ch.groupby("noon_sku")["offer_price"].mean())
+    df.attrs["days_used"] = days_used
 
     # cost: last purchase price from Odoo (x pieces per noon unit)
     m = match_products(df["partner_sku"], products, _sku_map(data_version())) if len(products) else \
@@ -531,23 +660,18 @@ def noon_stock_forecast(items, products, stock, channels, window_days, horizon_d
     df["cost"] = pd.to_numeric(df["cost"], errors="coerce") * df["pack_qty"]
     df["cost_basis"] = df["cost_basis"].fillna("Missing")
 
-    # units sold in the latest month of uploaded sales (same channels)
-    last_month = items["month"].max()
-    lm = items[(items["units"] > 0) & (items["month"] == last_month) & items["fulfillment"].isin(channels)]
-    lm_noon, lm_partner = lm.groupby("noon_sku")["units"].sum(), lm.groupby("partner_sku")["units"].sum()
-    df["last_month_sales"] = df["noon_sku"].map(lm_noon).fillna(df["partner_sku"].map(lm_partner)).fillna(0)
+    # units ordered per month (monthly files + daily summary), same channels
+    ch = ch.assign(month=ch["order_day"].dt.strftime("%Y-%m"))
+    last_month = ch["month"].max() if len(ch) else None
+    df["last_month_sales"] = df["noon_sku"].map(ch[ch["month"] == last_month].groupby("noon_sku").size()).fillna(0)
     df.attrs["last_month"] = last_month
-    # units per month for the last 3 months of uploaded sales (one column per month, oldest first)
-    months = sorted(items["month"].dropna().unique())[-3:]
-    sold_ch = items[(items["units"] > 0) & items["fulfillment"].isin(channels)]
+    months = sorted(ch["month"].dropna().unique())[-3:]
     for mth in months:
-        mm = sold_ch[sold_ch["month"] == mth]
-        col = f"sales_{mth}"
-        df[col] = df["noon_sku"].map(mm.groupby("noon_sku")["units"].sum()) \
-            .fillna(df["partner_sku"].map(mm.groupby("partner_sku")["units"].sum())).fillna(0)
+        df[f"sales_{mth}"] = df["noon_sku"].map(ch[ch["month"] == mth].groupby("noon_sku").size()).fillna(0)
     df.attrs["month_cols"] = [f"sales_{m}" for m in months]
 
-    df["daily_rate"] = df["units_sold"] / days_used
+    df["lost_units"] = df["oos_days"] * df["daily_rate"]
+    df["lost_value"] = df["lost_units"] * df["avg_price"]
     df["forecast_qty"] = np.ceil(df["daily_rate"] * horizon_days)
     df["days_of_cover"] = np.where(df["daily_rate"] > 0, df["saleable"] / df["daily_rate"], np.inf)
     need = df["daily_rate"] * (lead_days + horizon_days + safety_days)
@@ -561,3 +685,94 @@ def noon_stock_forecast(items, products, stock, channels, window_days, horizon_d
          df["days_of_cover"] > 120],
         ["Out of stock", "Send now", "No sales", "Overstock"], "OK")
     return df, start, end
+
+
+# ---------------------------------------------------------------- stock reconciliation between stock files
+def reconcile_cached(account, channels, days_back=30, max_gap=7):
+    return _reconcile(data_version(), _acc(account), tuple(channels), days_back, max_gap)
+
+
+@st.cache_data(ttl=3600, show_spinner="بيطابق المخزون…", max_entries=12)
+def _reconcile(version, account, channels, days_back, max_gap):
+    """For each pair of consecutive stock days (d0, d1) and noon SKU:
+        expected = total at noon on d0 + GRN received on d0..d1-1 - units ordered on d0..d1-1
+        diff     = total at noon on d1 - expected
+    total = saleable + inbound + unsellable. Only periods whose sales days are all uploaded are used.
+    Returns (detail per period and SKU, summary per SKU over the last `days_back` days, info dict)."""
+    snaps = saleable_by_day(account)
+    info = {"periods": 0, "skipped": 0, "from": None, "to": None}
+    if snaps.empty:
+        return pd.DataFrame(), pd.DataFrame(), info
+    dem = demand(account)
+    dem = dem[dem["noon_sku"].notna() & dem["fulfillment"].isin(channels)]
+    covered = set(demand_days(account))
+    grn = db.read("SELECT noon_sku, qty, grn_date FROM grn_lines WHERE account = :a", a=account)
+    grn["grn_date"] = pd.to_datetime(grn["grn_date"], errors="coerce")
+    days = sorted(snaps["day"].unique())
+    last = days[-1]
+    days = [d for d in days if d >= last - pd.Timedelta(days=days_back)]
+    rows = []
+    for d0, d1 in zip(days[:-1], days[1:]):
+        span = pd.date_range(d0, d1 - pd.Timedelta(days=1))
+        if (d1 - d0).days > max_gap or any(d not in covered for d in span):
+            info["skipped"] += 1
+            continue
+        a = snaps[snaps["day"] == d0].set_index("noon_sku")
+        b = snaps[snaps["day"] == d1].set_index("noon_sku")
+        sold = dem[(dem["order_day"] >= d0) & (dem["order_day"] < d1)].groupby("noon_sku").size()
+        got = grn[(grn["grn_date"] >= d0) & (grn["grn_date"] < d1)].groupby("noon_sku")["qty"].sum()
+        keys = a.index.union(b.index).union(sold.index).union(got.index)
+        t = pd.DataFrame(index=keys)
+        t["partner_sku"] = b["partner_sku"].reindex(keys).fillna(a["partner_sku"].reindex(keys))
+        for c in ["total", "saleable", "unsellable"]:
+            t[f"{c}_0"] = a[c].reindex(keys).fillna(0)
+            t[f"{c}_1"] = b[c].reindex(keys).fillna(0)
+        t["received"] = got.reindex(keys).fillna(0)
+        t["sold"] = sold.reindex(keys).fillna(0)
+        t["expected"] = t["total_0"] + t["received"] - t["sold"]
+        t["diff"] = t["total_1"] - t["expected"]
+        t["d0"], t["d1"] = d0, d1
+        rows.append(t.reset_index(names="noon_sku"))
+        info["periods"] += 1
+    if not rows:
+        return pd.DataFrame(), pd.DataFrame(), info
+    det = pd.concat(rows, ignore_index=True)
+    info["from"], info["to"] = det["d0"].min(), det["d1"].max()
+    summ = det.groupby("noon_sku").agg(
+        partner_sku=("partner_sku", "last"), total_start=("total_0", "first"), received=("received", "sum"),
+        sold=("sold", "sum"), expected_end=("expected", "last"), total_end=("total_1", "last"),
+        diff=("diff", "sum"), plus=("diff", lambda x: x[x > 0].sum()), minus=("diff", lambda x: x[x < 0].sum()),
+        unsellable_start=("unsellable_0", "first"), unsellable_end=("unsellable_1", "last"),
+        periods=("d1", "nunique")).reset_index()
+    summ["expected_end"] = summ["total_start"] + summ["received"] - summ["sold"]
+    return det, summ, info
+
+
+def demand_days(account=None):
+    """Days whose sales are uploaded: every day up to the last monthly sales day + days in the daily summary."""
+    return _demand_days(data_version(), _acc(account))
+
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=12)
+def _demand_days(version, account):
+    items, _, _ = get_items(account)
+    out = set()
+    if len(items):
+        out |= set(pd.date_range(items["order_date"].min(), items["order_date"].max()))
+    d = db.read("SELECT DISTINCT order_day FROM daily_sales WHERE account = :a", a=account)
+    out |= set(pd.to_datetime(d["order_day"], errors="coerce").dropna())
+    return sorted(out)
+
+
+def freshness(account=None):
+    """Last day of each data feed for the open account."""
+    return _freshness(data_version(), _acc(account))
+
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=12)
+def _freshness(version, account):
+    q = lambda sql: db.read(sql, a=account).iloc[0, 0]  # noqa: E731
+    return {"stock": q("SELECT MAX(substr(snapshot_at, 1, 10)) FROM noon_stock WHERE account = :a"),
+            "daily": q("SELECT MAX(order_day) FROM daily_sales WHERE account = :a"),
+            "monthly": q("SELECT MAX(substr(order_ts, 1, 10)) FROM sales WHERE account = :a"),
+            "grn": q("SELECT MAX(grn_date) FROM grn_lines WHERE account = :a")}

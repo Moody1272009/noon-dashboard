@@ -159,7 +159,10 @@ with tab_files:
         a, b = st.columns(2)
         pick = a.selectbox("File", up["id"], format_func=lambda i: f"#{i} · {up.set_index('id').loc[i, 'filename']}")
         content = db.read("SELECT filename, content FROM uploads WHERE id = :i", i=int(pick)).iloc[0]
-        a.download_button("⬇️ Download original file", bytes(content["content"]), content["filename"])
+        if content["content"] is None:
+            a.caption("الملف ده ملخص مبيعات يومية — الملف الأصلي مش متحفظ.")
+        else:
+            a.download_button("⬇️ Download original file", bytes(content["content"]), content["filename"])
         if b.button("🗑️ Delete this file and its rows", disabled=not auth.can("delete")):
             st.session_state["confirm_del"] = int(pick)
         if st.session_state.get("confirm_del") == int(pick):
