@@ -358,8 +358,9 @@ def daily_pricing(daily, items, products, sku_map, target_margin):
     g["product"] = g["odoo_id"].map(names).fillna(g["partner_sku"].map(hist_names)).fillna(g["partner_sku"])
     g["cost"] = g["unit_cost"] * g["pack_qty"]
 
-    # noon fee schedule (ex VAT) at the average selling price
-    f = [noon_fees.fees(r.family, r.avg_price, r.size_tier, r.chg_weight) for r in g.itertuples()]
+    # noon fee schedule (ex VAT) at the average selling price; the flat 20% applies to Wadi Enaya only
+    acc = _acc(None)
+    f = [noon_fees.fees(r.family, r.avg_price, r.size_tier, r.chg_weight, acc) for r in g.itertuples()]
     g["referral_fee"] = [x[0] for x in f]
     g["outbound_fee"] = [x[1] for x in f]
     g["fee_total"] = [x[2] for x in f]
@@ -371,10 +372,10 @@ def daily_pricing(daily, items, products, sku_map, target_margin):
     t, C = g["tax_rate"], g["cost"]
     g["profit_per_unit"] = g["avg_price"] / (1 + t) - g["fee_total"] - C
     g["profit"] = g["profit_per_unit"] * g["units"]
-    g["break_even_price"] = [noon_fees.price_for_margin(r.cost, r.family, r.size_tier, r.chg_weight, r.tax_rate, 0)
+    g["break_even_price"] = [noon_fees.price_for_margin(r.cost, r.family, r.size_tier, r.chg_weight, r.tax_rate, 0, acc)
                              for r in g.itertuples()]
     g["target_price"] = [noon_fees.price_for_margin(r.cost, r.family, r.size_tier, r.chg_weight, r.tax_rate,
-                                                    target_margin) for r in g.itertuples()]
+                                                    target_margin, acc) for r in g.itertuples()]
     g["margin_now"] = g["profit_per_unit"] / (g["avg_price"] / (1 + t))
     g["gap"] = g["avg_price"] - g["target_price"]
     g.loc[C.isna() | (C <= 0), ["break_even_price", "target_price", "gap", "margin_now", "profit_per_unit",

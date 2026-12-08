@@ -127,7 +127,9 @@ if daily_mode:
     default_dims = tbl["fee_source"].str.contains("افتراضي").sum()
     st.caption("الرسوم من **جدول رسوم نون FBN** (من 10 سبتمبر 2026، بدون ضريبة): العمولة حسب الفئة والسعر "
                "(أقل عمولة 1 ريال) + رسوم الشحن حسب المقاس والوزن من **آخر ملف مخزون**. "
-               "**Health & Nutrition: 20% ثابتة** شاملة العمولة والشحن. مطبّق مؤقتًا على كل القنوات."
+               + ("**Health & Nutrition: 20% ثابتة** شاملة العمولة والشحن (عقد وادي عناية)."
+                  if calc.accounts.current() == "122300" else
+                  "**Health & Nutrition:** عمولة 8.5% لحد 50 ريال و 11% فوق 50 + رسوم الشحن.")
                + (f" · {default_dims} منتج مش موجود في ملف المخزون، اتحسب بمقاس افتراضي (Standard parcel ≤0.25 كجم)."
                   if default_dims else ""))
     profit_est = tbl["profit"].sum()

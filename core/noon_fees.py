@@ -1,12 +1,22 @@
 """noon KSA FBN fee schedule (referral + outbound), effective 10 Sep 2026. All amounts ex VAT.
 Source: helpcenter.noon.partners -> Fulfilled by Noon (FBN) fees in KSA.
-Ra7eek contract: health_nutrition pays a flat 20% of the sale price covering referral + shipping."""
+Wadi Enaya (account 122300) contract: health_nutrition pays a flat 20% of the sale price covering referral + shipping.
+Other accounts follow the standard table."""
 import math
 
+FLAT_ACCOUNT = "122300"  # only Wadi Enaya has the flat-rate contract
 FLAT_RATE = {"health_nutrition": 0.20}
+
+
+def flat_rate(family, account=None):
+    """Flat all-inclusive rate for this family/account, or None to use the fee table."""
+    if str(account or FLAT_ACCOUNT) != FLAT_ACCOUNT:
+        return None
+    return FLAT_RATE.get(str(family))
 
 # family -> (rate up to threshold, threshold SAR, rate above). None threshold = single rate.
 REFERRAL = {
+    "health_nutrition": (0.085, 50, 0.11),       # 8.5% up to 50 SAR, 11% above
     "baby_product": (0.08, 50, 0.15),
     "hair_personal_care": (0.09, 50, 0.125),      # other (non-generic) brands
     "skin_care": (0.09, 50, 0.125),
@@ -71,25 +81,27 @@ def outbound_fee(tier, weight, price):
     return _pick(price, 10, 13) + math.ceil(min(w, 12) - 3)
 
 
-def fees(family, price, tier, weight):
+def fees(family, price, tier, weight, account=None):
     """(referral, outbound, total, label) for one unit, SAR ex VAT."""
-    if str(family) in FLAT_RATE:
-        total = FLAT_RATE[str(family)] * price
-        return total, 0.0, total, f"{str(family)} flat {FLAT_RATE[str(family)]:.0%}"
+    fr = flat_rate(family, account)
+    if fr is not None:
+        total = fr * price
+        return total, 0.0, total, f"{str(family)} flat {fr:.0%}"
     ref = max(referral_rate(family, price) * price, MIN_REFERRAL)
     out = outbound_fee(tier, weight, price)
     return ref, out, ref + out, "noon FBN fee table"
 
 
-def price_for_margin(cost, family, tier, weight, tax_rate, margin):
+def price_for_margin(cost, family, tier, weight, tax_rate, margin, account=None):
     """Lowest price (incl VAT) giving `margin` (profit / sales ex VAT). Iterates over the 25 / 50 SAR thresholds."""
     if cost is None or not cost > 0:
         return float("nan")
     p = cost * 2
     for _ in range(30):
-        ref, out, total, _ = fees(family, p, tier, weight)
-        if str(family) in FLAT_RATE:
-            denom = 1 / (1 + tax_rate) - FLAT_RATE[str(family)] - margin / (1 + tax_rate)
+        ref, out, total, _ = fees(family, p, tier, weight, account)
+        fr = flat_rate(family, account)
+        if fr is not None:
+            denom = 1 / (1 + tax_rate) - fr - margin / (1 + tax_rate)
             new = cost / denom if denom > 0 else float("nan")
         else:
             r = referral_rate(family, p)
