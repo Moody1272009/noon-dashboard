@@ -58,8 +58,13 @@ with st.sidebar:
     horizon = st.slider("Cover period to send for (days)", 7, 90, 30)
     # saved for everyone; only Admin / Manager can change them
     can_edit = auth.can("stock_settings")
-    saved_lead = int(calc.db.get_setting("stock_lead_days", 7))
-    saved_safety = int(calc.db.get_setting("stock_safety_days", 7))
+    # one-time reset to the new defaults (3 days to noon, 4 days safety)
+    if not calc.db.get_setting("stock_defaults_v2", ""):
+        calc.db.set_setting("stock_lead_days", 3)
+        calc.db.set_setting("stock_safety_days", 4)
+        calc.db.set_setting("stock_defaults_v2", "1")
+    saved_lead = int(calc.db.get_setting("stock_lead_days", 3))
+    saved_safety = int(calc.db.get_setting("stock_safety_days", 4))
     lead = st.number_input("Days to get stock into noon", 0, 90, saved_lead, disabled=not can_edit,
                            help=None if can_edit else "بيعدّلها الأدمن أو المدير")
     if can_edit and lead != saved_lead:

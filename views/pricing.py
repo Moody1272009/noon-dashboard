@@ -17,7 +17,7 @@ fname = "daily" if daily_mode else "monthly"
 
 # ---------------------------------------------------------------- Price Comp (noon recommended prices)
 if mode == PRICE_COMP:
-    target = st.sidebar.slider("Target profit margin %", 0, 40, 15) / 100
+    target = st.sidebar.slider("Target profit margin %", 0, 40, 10) / 100
     up = st.file_uploader("ارفع ملف أسعار نون المقترحة (122300.xlsx …)", type=["xlsx", "csv"], key="pc_file")
     st.caption("🔒 الملف بيتحلل في الذاكرة بس — **مش بيتحفظ**. الرسوم: **20% من السعر شامل الضريبة** "
                "(Health & Nutrition، الرسوم نفسها بدون ضريبة). التكلفة: آخر سعر شراء من Odoo (وادي عناية).")
@@ -87,7 +87,7 @@ if mode == PRICE_COMP:
     st.stop()
 
 if daily_mode:
-    target = st.sidebar.slider("Target profit margin %", 0, 40, 15) / 100
+    target = st.sidebar.slider("Target profit margin %", 0, 40, 10) / 100
     up = st.file_uploader("ارفع ملف المبيعات اليومي من نون (sales_export … csv / xlsx)", type=["csv", "xlsx"],
                           key="daily_file")
     st.caption("🔒 الملف ده بيتحلل في الذاكرة بس — **مش بيتحفظ** في قاعدة البيانات ومش بيأثر على باقي الصفحات. "
@@ -137,7 +137,7 @@ if daily_mode:
 else:
     ui.need_data(items)
     f = ui.filters(items, "price")
-    target = st.sidebar.slider("Target profit margin %", 0, 40, 15) / 100
+    target = st.sidebar.slider("Target profit margin %", 0, 40, 10) / 100
     tbl = calc.pricing_table(f, target)
     if tbl.empty:
         st.info("No sold units in this selection.")
