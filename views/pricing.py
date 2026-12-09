@@ -24,74 +24,155 @@ if mode == DEAL:
     sku_map = calc._sku_map(calc.data_version())
     cat = calc.deal_catalog()
     is_flat = accounts.current() == "122300"
-    st.caption("سعر الديل **شامل الضريبة**. الربح = السعر من غير ضريبة − رسوم نون (من غير ضريبة) − التكلفة "
-               "(آخر سعر شراء من Odoo). الهامش = الربح ÷ السعر من غير ضريبة. الرسوم: "
+    OUR, NOON = "💚 سعرنا (اللي عايزين نبيع بيه)", "🟠 سعر نون (اللي نون عايزنا نبيع بيه)"
+    st.markdown(f"**{OUR}** و **{NOON}** — الاتنين **شامل الضريبة**.")
+    st.caption("الربح = السعر من غير ضريبة − رسوم نون (من غير ضريبة) − التكلفة (آخر سعر شراء من Odoo). "
+               "الهامش = الربح ÷ السعر من غير ضريبة. الرسوم: "
                + ("**Health & Nutrition 20%** ثابتة، وباقي الفئات من جدول نون." if is_flat
                   else "**جدول نون FBN** (عمولة حسب الفئة والسعر + الشحن حسب المقاس والوزن من ملف المخزون)."))
     m2 = lambda label: st.column_config.NumberColumn(label, format="%.2f")  # noqa: E731
     pct = lambda label: st.column_config.NumberColumn(label, format="percent")  # noqa: E731
     deal_cfg = {
         "partner_sku": st.column_config.TextColumn("SKU"), "title": st.column_config.TextColumn("المنتج", width="large"),
-        "brand": "brand", "deal_price": m2("سعر الديل"), "current_price": m2("السعر الحالي"),
-        "discount": pct("التخفيض"), "cost": m2("التكلفة"), "fee_total": m2("رسوم نون"),
-        "profit": m2("الربح/قطعة"), "margin": pct("الهامش"), "verdict": "النتيجة",
-        "profit_now": m2("الربح بالحالي"), "margin_now": pct("الهامش بالحالي"),
-        "break_even_price": m2("سعر التعادل"), "target_price": m2(f"أقل سعر لهامش {target:.0%}"),
+        "brand": "brand", "category": "الفئة", "original_price": m2("السعر الأصلي"),
+        "current_price": m2("متوسط سعر البيع آخر 30 يوم"),
+        "offer_price": m2("💚 سعرنا"), "disc_offer": pct("تخفيض سعرنا"), "profit_offer": m2("ربح سعرنا"),
+        "margin_offer": pct("هامش سعرنا"),
+        "reco_price": m2("🟠 سعر نون"), "disc_reco": pct("تخفيض سعر نون"), "profit_reco": m2("ربح سعر نون"),
+        "margin_reco": pct("هامش سعر نون"),
+        "decision": "القرار", "suggested_price": m2("✍️ السعر اللي نرد بيه على نون"),
+        "margin_suggested": pct("هامش اللي نرد بيه"),
+        "cost": m2("التكلفة"), "break_even_price": m2("سعر التعادل"),
+        "target_price": m2(f"أقل سعر لهامش {target:.0%}"),
         "units_30": st.column_config.NumberColumn("مبيعات 30 يوم", format="%d"), "fee_source": "الرسوم من",
         "pack_qty": st.column_config.NumberColumn("قطع/باكدج", format="%g")}
+    COLS = ["partner_sku", "title", "category", "original_price", "current_price", "offer_price", "disc_offer",
+            "profit_offer", "margin_offer", "reco_price", "disc_reco", "profit_reco", "margin_reco", "decision",
+            "suggested_price", "margin_suggested", "cost", "break_even_price", "target_price", "units_30",
+            "fee_source"]
+    RULES = (f"**القرار:** ✅ سعر نون بيحقق هامش {target:.0%} أو أكتر · ✏️ نرد بأقل سعر بيحقق {target:.0%} "
+             f"(بين سعر نون وسعرنا) · ⚠️ سعرنا كسبان بس تحت {target:.0%} · ❌ حتى سعرنا خسران · "
+             "⚪ مش مربوط بآخر سعر شراء في Odoo. ولو مفيش سعر نون: 🟢 / 🟡 / 🔴 على سعرنا بس.")
+
+    def show_results(res, key):
+        dec = res["decision"]
+        present = [d for d in calc.DEAL_DECISIONS if (dec == d).any()]
+        keys = {f"d{i}": d for i, d in enumerate(present)}
+        colors = {"✅": "#1e9e5a", "✏": "#2a6fdb", "⚠": "#f2a900", "❌": "#d64545", "🟢": "#1e9e5a",
+                  "🟡": "#f2a900", "🔴": "#d64545", "⚪": "#8e44ad"}
+        pick = ui.card_buttons([("all", "كل الأصناف", f"{len(res):,}", "#555")] +
+                               [(k, d, f"{int((dec == d).sum()):,}", colors.get(d[:1], "#888"))
+                                for k, d in keys.items()], key=key, default="all", per_row=5)
+        st.caption(RULES)
+        show = res if pick == "all" else res[dec == keys[pick]]
+        cols = [c for c in COLS if c in show and show[c].notna().any()] or COLS[:2]
+        ui.report_table(show.sort_values("margin_offer"), cols, deal_cfg, f"noon_deal_{key}_{pick}",
+                        "🔥 نتيجة الديل", ("partner_sku", "title", "noon_sku"))
 
     # --- one SKU
     st.subheader("صنف واحد")
     if cat.empty:
         st.info("مفيش أصناف لسه — ارفع ملف المخزون أو المبيعات للحساب ده. تقدر برضه تستخدم القائمة تحت بالكود.")
     else:
-        a, b = st.columns([3, 1])
-        k = a.selectbox("الصنف (دوّر بالاسم أو الـ SKU)", cat["partner_sku"], index=None, key="deal_sku",
-                        placeholder="اكتب اسم المنتج أو الكود…",
-                        format_func=lambda x: f"{cat.set_index('partner_sku').at[x, 'title'] or ''} · {x}")
+        k = st.selectbox("الصنف (دوّر بالاسم أو الـ SKU)", cat["partner_sku"], index=None, key="deal_sku",
+                         placeholder="اكتب اسم المنتج أو الكود…",
+                         format_func=lambda x: f"{cat.set_index('partner_sku').at[x, 'title'] or ''} · {x}")
         cur = cat.set_index("partner_sku")["current_price"].get(k) if k else None
-        price = b.number_input("سعر الديل (شامل الضريبة)", 0.0, value=float(round(cur, 2)) if cur and pd.notna(cur)
-                               else 0.0, step=1.0, key=f"deal_price_{k}")
-        if k and price > 0:
-            r = calc.deal_eval(pd.DataFrame({"sku": [k], "deal_price": [price]}), products, sku_map, target).iloc[0]
+        a, b = st.columns(2)
+        ours = a.number_input(OUR, 0.0, value=float(round(cur, 2)) if cur and pd.notna(cur) else 0.0, step=1.0,
+                              key=f"deal_our_{k}")
+        noons = b.number_input(NOON + " — اختياري", 0.0, value=0.0, step=1.0, key=f"deal_noon_{k}")
+        if k and ours > 0:
+            r = calc.deal_compare(pd.DataFrame({"sku": [k], "our_price": [ours],
+                                                "noon_price": [noons if noons > 0 else None]}),
+                                  products, sku_map, target).iloc[0]
             if pd.isna(r["cost"]) or r["cost"] <= 0:
                 st.warning("الصنف ده مالوش آخر سعر شراء في Odoo — اربطه من **Upload and Odoo → SKU mapping**.")
             else:
-                color = {"🟢": "#1e9e5a", "🟡": "#f2a900", "🔴": "#d64545"}.get(r["verdict"][:1], "#888")
+                color = {"✅": "#1e9e5a", "✏": "#2a6fdb", "⚠": "#f2a900", "❌": "#d64545", "🟢": "#1e9e5a",
+                         "🟡": "#f2a900", "🔴": "#d64545"}.get(r["decision"][:1], "#888")
+                answer = (f" · نرد على نون بـ <b>{r['suggested_price']:,.2f}</b> (هامش {r['margin_suggested']:.1%})"
+                          if pd.notna(r["suggested_price"]) else "")
                 st.markdown(f"<div style='border-right:6px solid {color};background:#fafafa;padding:10px 14px;"
-                            f"border-radius:8px;font-size:1.1rem'><b>{r['verdict']}</b> · ربح "
-                            f"<b>{r['profit']:,.2f} SAR</b> في القطعة · هامش <b>{r['margin']:.1%}</b></div>",
+                            f"border-radius:8px;font-size:1.1rem'><b>{r['decision']}</b>{answer}</div>",
                             unsafe_allow_html=True)
-                c1, c2, c3, c4 = st.columns(4)
-                c1.metric("الربح في القطعة", f"{r['profit']:,.2f} SAR",
-                          None if pd.isna(r["profit_now"]) else f"{r['profit'] - r['profit_now']:+,.2f} عن الحالي")
-                c2.metric("هامش الربح", f"{r['margin']:.1%}",
-                          None if pd.isna(r["margin_now"]) else f"{(r['margin'] - r['margin_now']) * 100:+.1f} نقطة")
+                c1, c2 = st.columns(2)
+                with c1.container(border=True):
+                    st.markdown(f"**{OUR}: {ours:,.2f}**")
+                    x, y = st.columns(2)
+                    x.metric("الربح في القطعة", f"{r['profit_offer']:,.2f} SAR")
+                    y.metric("الهامش", f"{r['margin_offer']:.1%}")
+                with c2.container(border=True):
+                    if noons > 0:
+                        st.markdown(f"**{NOON}: {noons:,.2f}**")
+                        x, y = st.columns(2)
+                        x.metric("الربح في القطعة", f"{r['profit_reco']:,.2f} SAR",
+                                 f"{r['profit_reco'] - r['profit_offer']:+,.2f} عن سعرنا")
+                        y.metric("الهامش", f"{r['margin_reco']:.1%}")
+                    else:
+                        st.caption("اكتب سعر نون عشان يتقارن بسعرنا ويطلعلك السعر اللي ترد بيه.")
+                c3, c4, c5 = st.columns(3)
                 c3.metric("سعر التعادل", f"{r['break_even_price']:,.2f}")
                 c4.metric(f"أقل سعر لهامش {target:.0%}", f"{r['target_price']:,.2f}")
+                c5.metric("متوسط سعر البيع آخر 30 يوم", "—" if pd.isna(r["current_price"])
+                          else f"{r['current_price']:,.2f}")
                 with st.expander("تفصيل الحساب"):
                     st.markdown(
-                        f"- سعر الديل: **{price:,.2f}** · من غير ضريبة ({r['tax_rate']:.0%}): **{r['price_ex_vat']:,.2f}**\n"
-                        f"- رسوم نون ({r['fee_source']}): عمولة **{r['referral_fee']:,.2f}** + شحن "
-                        f"**{r['outbound_fee']:,.2f}** = **{r['fee_total']:,.2f}**\n"
+                        f"- {OUR}: **{ours:,.2f}** · من غير ضريبة ({r['tax_rate']:.0%}): **{r['price_ex_vat']:,.2f}**\n"
+                        f"- رسوم نون على سعرنا ({r['fee_source']}): عمولة **{r['referral_fee']:,.2f}** + شحن "
+                        f"**{r['outbound_fee']:,.2f}** = **{r['fee_offer']:,.2f}**\n"
                         f"- التكلفة: **{r['cost']:,.2f}**" + (f" ({r['pack_qty']:g} قطع)" if r["pack_qty"] > 1 else "")
-                        + f"\n- الربح: {r['price_ex_vat']:,.2f} − {r['fee_total']:,.2f} − {r['cost']:,.2f} = "
-                        f"**{r['profit']:,.2f}** · الهامش = {r['profit']:,.2f} ÷ {r['price_ex_vat']:,.2f} = "
-                        f"**{r['margin']:.1%}**\n"
-                        + (f"- بالسعر الحالي ({r['current_price']:,.2f}): ربح **{r['profit_now']:,.2f}** · "
-                           f"هامش **{r['margin_now']:.1%}** · تخفيض الديل **{r['discount']:.1%}**"
-                           if pd.notna(r["current_price"]) else "- مفيش مبيعات آخر 30 يوم للمقارنة"))
+                        + f"\n- ربح سعرنا: {r['price_ex_vat']:,.2f} − {r['fee_offer']:,.2f} − {r['cost']:,.2f} = "
+                        f"**{r['profit_offer']:,.2f}** · الهامش = **{r['margin_offer']:.1%}**"
+                        + (f"\n- {NOON}: **{noons:,.2f}** · رسوم نون **{r['fee_reco']:,.2f}** · ربح "
+                           f"**{r['profit_reco']:,.2f}** · هامش **{r['margin_reco']:.1%}**" if noons > 0 else ""))
 
     # --- list of SKUs
     st.divider()
     st.subheader("قائمة أصناف")
     t1, t2, t3 = st.tabs(["✍️ اكتب أو الصق", "📄 ارفع Excel", "🔥 ملف ديل نون"])
+    with t1:
+        st.caption("الصق من Excel 3 أعمدة: الـ SKU (أو كود نون أو الباركود) · سعرنا · سعر نون (اختياري).")
+        ed = st.data_editor(pd.DataFrame({"sku": pd.Series(dtype=str), "our_price": pd.Series(dtype=float),
+                                          "noon_price": pd.Series(dtype=float)}),
+                            num_rows="dynamic", key="deal_editor", width="stretch",
+                            column_config={"sku": st.column_config.TextColumn("SKU", required=True),
+                                           "our_price": st.column_config.NumberColumn("💚 سعرنا", min_value=0.0,
+                                                                                      format="%.2f"),
+                                           "noon_price": st.column_config.NumberColumn("🟠 سعر نون (اختياري)",
+                                                                                       min_value=0.0, format="%.2f")})
+        rows = ed.dropna(subset=["sku"])
+        if len(rows):
+            show_results(calc.deal_compare(rows, products, sku_map, target), "list")
+    with t2:
+        st.download_button("⬇️ نموذج Excel فاضي",
+                           ui.to_excel(pd.DataFrame({"SKU": ["6223002641604"], "Our Price": [99.0],
+                                                     "Noon Price": [95.0]})), "deal_template.xlsx")
+        df_up = st.file_uploader("ملف فيه عمود SKU وعمود سعرنا (وعمود سعر نون اختياري)", type=["xlsx", "csv"],
+                                 key="deal_file")
+        if df_up is not None:
+            try:
+                raw = ingest.read_file(df_up.name, df_up.getvalue())
+                low = {str(c).strip().lower(): c for c in raw.columns}
+                sk = next((low[c] for c in low if c in ("sku", "psku", "partner sku", "partner_sku", "noon sku",
+                                                         "barcode", "الصنف", "الكود")), raw.columns[0])
+                noon_c = next((low[c] for c in low if "noon" in c or "نون" in c or "reco" in c), None)
+                our_c = next((low[c] for c in low if low[c] != noon_c and ("price" in c or "سعر" in c)),
+                             raw.columns[1] if raw.shape[1] > 1 else None)
+                if our_c is None:
+                    raise ValueError("مش لاقي عمود سعرنا.")
+                frows = pd.DataFrame({"sku": raw[sk], "our_price": raw[our_c],
+                                      "noon_price": raw[noon_c] if noon_c is not None else None})
+                show_results(calc.deal_compare(frows, products, sku_map, target), "xls")
+            except Exception as e:
+                st.error(f"مش قادر أقرا الملف: {e}")
     with t3:
-        st.caption(f"ارفع ملف الديل زي ما نون بيبعته (partner_sku · offer_price · Reco price …). "
+        st.caption(f"ارفع ملف الديل زي ما نون بيبعته: **offer_price = سعرنا** و **Reco price = سعر نون**. "
                    f"بيتحسب على حساب **{accounts.label(accounts.current())}** ومش بيتحفظ. "
-                   "الربح والهامش على **سعر الأوفر** و**سعر نون المقترح** بس؛ السعر الأصلي للعرض والتخفيض.")
+                   "السعر الأصلي للعرض والتخفيض بس.")
         nf = st.file_uploader("ملف ديل نون", type=["csv", "xlsx"], key="deal_noon_file", label_visibility="collapsed")
         if nf is not None:
+            dg = None
             try:
                 nraw = ingest.read_file(nf.name, nf.getvalue())
                 nraw.columns = [str(c).strip() for c in nraw.columns]
@@ -100,84 +181,27 @@ if mode == DEAL:
                 dg = calc.deal_file(nraw, products, sku_map, target)
             except Exception as e:
                 st.error(f"مش قادر أقرا الملف: {e}")
-                dg = None
             if dg is not None:
-                dec = dg["decision"]
-                DECS = [("accept", "✅ اقبل سعر نون", "#1e9e5a"), ("lower", "✏️ نزّل للسعر المقترح", "#2a6fdb"),
-                        ("keep", "⚠️ خليك على الأوفر", "#f2a900"), ("skip", "❌ ماتدخلش الديل", "#d64545"),
-                        ("nocost", "⚪ مالوش تكلفة", "#8e44ad")]
-                pick = ui.card_buttons([("all", "كل الأصناف", f"{len(dg):,}", "#555")] +
-                                       [(k, lb, f"{int((dec == lb).sum()):,}", c) for k, lb, c in DECS],
-                                       key="dealfile", default="all", per_row=6)
-                show = dg if pick == "all" else dg[dec == dict((k, lb) for k, lb, _ in DECS)[pick]]
-                st.caption(f"**القرار:** ✅ سعر نون بيحقق هامش {target:.0%} أو أكتر · ✏️ أقل سعر بيحقق "
-                           f"{target:.0%} (بين سعر نون والأوفر) · ⚠️ الأوفر كسبان بس تحت {target:.0%} · "
-                           "❌ حتى الأوفر خسران · ⚪ مش مربوط بآخر سعر شراء في Odoo.")
-                fcfg = dict(deal_cfg, **{
-                    "category": "الفئة", "original_price": m2("السعر الأصلي"), "offer_price": m2("سعر الأوفر"),
-                    "disc_offer": pct("تخفيض الأوفر"), "profit_offer": m2("ربح الأوفر"),
-                    "margin_offer": pct("هامش الأوفر"), "reco_price": m2("سعر نون"),
-                    "disc_reco": pct("تخفيض نون"), "profit_reco": m2("ربح سعر نون"),
-                    "margin_reco": pct("هامش سعر نون"), "decision": "القرار",
-                    "suggested_price": m2("السعر المقترح منّا"), "margin_suggested": pct("هامش المقترح")})
-                fcols = ["partner_sku", "title", "category", "original_price", "offer_price", "disc_offer",
-                         "profit_offer", "margin_offer", "reco_price", "disc_reco", "profit_reco", "margin_reco",
-                         "decision", "suggested_price", "margin_suggested", "cost", "break_even_price",
-                         "target_price", "units_30", "fee_source"]
-                ui.report_table(show.sort_values("margin_reco"), fcols, fcfg, f"noon_deal_file_{pick}",
-                                "🔥 ملف ديل نون", ("partner_sku", "title", "noon_sku"))
+                show_results(dg, "noonfile")
 
-                def _back():  # noon's own columns + our suggested price, then the details sheet
+                def _back():  # noon's own columns + the price we answer with, then the details sheet
                     import io
                     out = nraw.copy()
                     by_row = dg.set_index("row_no")
-                    for c, r in [("suggested_price", 2), ("decision", None), ("margin_offer", 4),
-                                 ("margin_reco", 4)]:
+                    for c, label, r in [("suggested_price", "السعر اللي نرد بيه على نون", 2), ("decision", "القرار", None),
+                                        ("margin_offer", "هامش سعرنا", 4), ("margin_reco", "هامش سعر نون", 4)]:
                         v = by_row[c].reindex(range(len(out)))
-                        out[c] = (v.round(r) if r else v).values
+                        out[label] = (v.round(r) if r else v).values
+                    det = dg[COLS].rename(columns={c: (v if isinstance(v, str) else v["label"])
+                                                   for c, v in deal_cfg.items() if c in COLS})
                     buf = io.BytesIO()
                     with pd.ExcelWriter(buf, engine="openpyxl") as w:
                         out.to_excel(w, index=False, sheet_name="noon deal")
-                        dg[fcols].to_excel(w, index=False, sheet_name="details")
+                        det.to_excel(w, index=False, sheet_name="details")
                     return buf.getvalue()
 
-                st.download_button("⬇️ ملف الديل بالسعر المقترح منّا (Excel)", _back,
-                                   f"deal_{accounts.current()}_suggested.xlsx", key="dl_deal_back")
-    with t1:
-        st.caption("الصق من Excel عمودين: الـ SKU (أو كود نون أو الباركود) وسعر الديل شامل الضريبة.")
-        ed = st.data_editor(pd.DataFrame({"sku": pd.Series(dtype=str), "deal_price": pd.Series(dtype=float)}),
-                            num_rows="dynamic", key="deal_editor", width="stretch",
-                            column_config={"sku": st.column_config.TextColumn("SKU", required=True),
-                                           "deal_price": st.column_config.NumberColumn("سعر الديل", min_value=0.0,
-                                                                                       format="%.2f")})
-    with t2:
-        st.download_button("⬇️ نموذج Excel فاضي",
-                           ui.to_excel(pd.DataFrame({"SKU": ["6223002641604"], "Deal Price": [99.0]})),
-                           "deal_template.xlsx")
-        df_up = st.file_uploader("ملف فيه عمود SKU وعمود السعر", type=["xlsx", "csv"], key="deal_file")
-    rows = ed.dropna(subset=["sku"])
-    if df_up is not None:
-        try:
-            raw = ingest.read_file(df_up.name, df_up.getvalue())
-            low = {str(c).strip().lower(): c for c in raw.columns}
-            sk = next((low[c] for c in low if c in ("sku", "psku", "partner sku", "partner_sku", "noon sku",
-                                                     "barcode", "الصنف", "الكود")), raw.columns[0])
-            pr = next((low[c] for c in low if "price" in c or "سعر" in c), raw.columns[1] if raw.shape[1] > 1 else None)
-            if pr is None:
-                raise ValueError("مش لاقي عمود السعر.")
-            rows = pd.concat([rows, pd.DataFrame({"sku": raw[sk], "deal_price": raw[pr]})], ignore_index=True)
-        except Exception as e:
-            st.error(f"مش قادر أقرا الملف: {e}")
-    if len(rows):
-        res = calc.deal_eval(rows, products, sku_map, target)
-        v = res["verdict"]
-        st.markdown(f"🟢 كسبان: **{(v == '🟢 كسبان').sum()}** · 🟡 تحت الهامش: **{(v == '🟡 كسبان تحت الهامش').sum()}** · "
-                    f"🔴 خسران: **{(v == '🔴 خسران').sum()}** · ⚪ مفيش تكلفة: **{(v == '⚪ مفيش تكلفة').sum()}**")
-        ui.report_table(res.sort_values("margin"), ["partner_sku", "title", "deal_price", "current_price", "discount",
-                                                    "cost", "fee_total", "profit", "margin", "verdict", "profit_now",
-                                                    "margin_now", "break_even_price", "target_price", "units_30",
-                                                    "fee_source"],
-                        deal_cfg, "noon_deal", "🔥 نتيجة الديل", ("partner_sku", "title"))
+                st.download_button("⬇️ ملف الديل بالسعر اللي نرد بيه على نون (Excel)", _back,
+                                   f"deal_{accounts.current()}_answer.xlsx", key="dl_deal_back")
     st.stop()
 
 # ---------------------------------------------------------------- Price Comp (noon recommended prices)
