@@ -845,8 +845,17 @@ def deal_eval(rows, products, sku_map, target_margin, account=None):
     g = g[(g["sku"] != "") & (g["sku"] != "nan")].reset_index(drop=True)
     if g.empty:
         return g
-    g["partner_sku"] = [k if k in by_partner.index else (by_noon.at[k, "partner_sku"] if k in by_noon.index else k)
-                        for k in g["sku"]]
+    # Excel often drops leading zeros (08817600 -> 8817600): also match without them
+    no_zero = {str(k).lstrip("0"): k for k in by_partner.index}
+
+    def resolve(k):
+        if k in by_partner.index:
+            return k
+        if k in by_noon.index:
+            return by_noon.at[k, "partner_sku"]
+        return no_zero.get(k.lstrip("0"), k)
+
+    g["partner_sku"] = [resolve(k) for k in g["sku"]]
     for c in ["noon_sku", "title", "brand", "family", "current_price", "units_30"]:
         known = [by_partner.at[k, c] if k in by_partner.index else None for k in g["partner_sku"]]
         if f"{c}_hint" in g:  # values from the uploaded file fill what the catalog does not have
