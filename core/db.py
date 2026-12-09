@@ -157,6 +157,19 @@ def execute(sql, **params):
     changed()
 
 
+STOCK_TABLES = ["noon_stock", "shipment_lines", "shipments", "grn_lines", "daily_sales"]
+
+
+def reset_stock():
+    """Delete all noon stock snapshots, shipments, GRNs and the daily sales summary (all accounts),
+    with their upload records. Monthly sales, transactions, Odoo data, users and settings are kept."""
+    with get_engine().begin() as con:
+        for t in STOCK_TABLES:
+            con.execute(text(f"DELETE FROM {t}"))
+        con.execute(text("DELETE FROM uploads WHERE kind IN ('noon_stock', 'grn', 'daily_sales')"))
+    changed()
+
+
 def save_upload(kind, filename, content, rows, account, uploaded_by=None):
     with get_engine().begin() as con:
         r = con.execute(

@@ -128,6 +128,10 @@ def load_noon_stock(df, upload_id, account):
     out["row_hash"] = [db.row_hash([account, day, r, o]) for r, o in zip(raw, raw.groupby(raw).cumcount())]
     # one snapshot per day and account: a later upload on the same day replaces the earlier one
     db.execute("DELETE FROM noon_stock WHERE substr(snapshot_at, 1, 10) = :d AND account = :a", d=day, a=account)
+    # keep the original stock file 30 days only (the stock rows stay)
+    cutoff = (pd.Timestamp.now(tz="Asia/Riyadh") - pd.Timedelta(days=STOCK_FILE_DAYS)).strftime("%Y-%m-%d")
+    db.execute("UPDATE uploads SET content = NULL WHERE kind = 'noon_stock' AND account = :a "
+               "AND uploaded_at < :c AND content IS NOT NULL", a=account, c=cutoff)
     return db.upsert(out, "noon_stock", "row_hash")
 
 
@@ -177,6 +181,8 @@ def ingest(name, content, account, uploaded_by=None):
     n = loader(df, upload_id, account)
     return kind, n
 
+
+STOCK_FILE_DAYS = 30
 
 # ---------------------------------------------------------------- daily sales summary (no file kept)
 DAILY_KEEP_DAYS = 200

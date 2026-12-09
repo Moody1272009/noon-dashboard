@@ -160,7 +160,7 @@ with tab_files:
         pick = a.selectbox("File", up["id"], format_func=lambda i: f"#{i} · {up.set_index('id').loc[i, 'filename']}")
         content = db.read("SELECT filename, content FROM uploads WHERE id = :i", i=int(pick)).iloc[0]
         if content["content"] is None:
-            a.caption("الملف ده ملخص مبيعات يومية — الملف الأصلي مش متحفظ.")
+            a.caption("الملف الأصلي مش متحفظ (ملخص مبيعات يومية، أو ملف مخزون أقدم من 30 يوم).")
         else:
             a.download_button("⬇️ Download original file", bytes(content["content"]), content["filename"])
         if b.button("🗑️ Delete this file and its rows", disabled=not auth.can("delete")):
@@ -172,3 +172,16 @@ with tab_files:
                 st.session_state.pop("confirm_del")
                 st.cache_data.clear()
                 st.rerun()
+
+    # one-time reset of everything stock related (admin only)
+    if auth.current_user() and auth.current_user().get("role") == "admin":
+        st.divider()
+        with st.expander("🗑️ إعادة ضبط المخزون (كل الحسابات)"):
+            st.warning("هيمسح نهائيًا: كل ملفات ولقطات المخزون، والشحنات، وملفات الـ GRN، وملخص المبيعات اليومية "
+                       "في التلات حسابات. المبيعات الشهرية والـ Transaction View و Odoo والمستخدمين والإعدادات هيفضلوا. "
+                       "**مش هينفع ترجّع اللي اتمسح.**")
+            word = st.text_input("اكتب كلمة **تأكيد** عشان تمسح", key="reset_word")
+            if st.button("🗑️ امسح بيانات المخزون", disabled=word.strip() != "تأكيد", type="primary"):
+                db.reset_stock()
+                st.cache_data.clear()
+                st.success("تم مسح بيانات المخزون ✓ — ارفع أول ملف مخزون والمبيعات اليومية من صفحة المخزون.")
