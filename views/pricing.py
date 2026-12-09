@@ -11,9 +11,117 @@ PRICE_COMP = "🏷️ Price Comp"
 modes = (["📅 ملف المبيعات اليومي"] if auth.can("daily") else []) + ["📊 الشهور المحفوظة"]
 if accounts.current() == "122300" and auth.can("price_comp"):
     modes.append(PRICE_COMP)
+DEAL = "🔥 ديل نون"
+if auth.can("deal"):
+    modes.append(DEAL)
 mode = st.radio("مصدر البيانات", modes, horizontal=True, label_visibility="collapsed")
 daily_mode = mode.startswith("📅")
 fname = "daily" if daily_mode else "monthly"
+
+# ---------------------------------------------------------------- noon deal: profit at a proposed price
+if mode == DEAL:
+    target = st.sidebar.slider("Target profit margin %", 0, 40, 10, key="deal_target") / 100
+    sku_map = calc._sku_map(calc.data_version())
+    cat = calc.deal_catalog()
+    is_flat = accounts.current() == "122300"
+    st.caption("سعر الديل **شامل الضريبة**. الربح = السعر من غير ضريبة − رسوم نون (من غير ضريبة) − التكلفة "
+               "(آخر سعر شراء من Odoo). الهامش = الربح ÷ السعر من غير ضريبة. الرسوم: "
+               + ("**Health & Nutrition 20%** ثابتة، وباقي الفئات من جدول نون." if is_flat
+                  else "**جدول نون FBN** (عمولة حسب الفئة والسعر + الشحن حسب المقاس والوزن من ملف المخزون)."))
+    m2 = lambda label: st.column_config.NumberColumn(label, format="%.2f")  # noqa: E731
+    pct = lambda label: st.column_config.NumberColumn(label, format="percent")  # noqa: E731
+    deal_cfg = {
+        "partner_sku": st.column_config.TextColumn("SKU"), "title": st.column_config.TextColumn("المنتج", width="large"),
+        "brand": "brand", "deal_price": m2("سعر الديل"), "current_price": m2("السعر الحالي"),
+        "discount": pct("التخفيض"), "cost": m2("التكلفة"), "fee_total": m2("رسوم نون"),
+        "profit": m2("الربح/قطعة"), "margin": pct("الهامش"), "verdict": "النتيجة",
+        "profit_now": m2("الربح بالحالي"), "margin_now": pct("الهامش بالحالي"),
+        "break_even_price": m2("سعر التعادل"), "target_price": m2(f"أقل سعر لهامش {target:.0%}"),
+        "units_30": st.column_config.NumberColumn("مبيعات 30 يوم", format="%d"), "fee_source": "الرسوم من",
+        "pack_qty": st.column_config.NumberColumn("قطع/باكدج", format="%g")}
+
+    # --- one SKU
+    st.subheader("صنف واحد")
+    if cat.empty:
+        st.info("مفيش أصناف لسه — ارفع ملف المخزون أو المبيعات للحساب ده. تقدر برضه تستخدم القائمة تحت بالكود.")
+    else:
+        a, b = st.columns([3, 1])
+        k = a.selectbox("الصنف (دوّر بالاسم أو الـ SKU)", cat["partner_sku"], index=None, key="deal_sku",
+                        placeholder="اكتب اسم المنتج أو الكود…",
+                        format_func=lambda x: f"{cat.set_index('partner_sku').at[x, 'title'] or ''} · {x}")
+        cur = cat.set_index("partner_sku")["current_price"].get(k) if k else None
+        price = b.number_input("سعر الديل (شامل الضريبة)", 0.0, value=float(round(cur, 2)) if cur and pd.notna(cur)
+                               else 0.0, step=1.0, key=f"deal_price_{k}")
+        if k and price > 0:
+            r = calc.deal_eval(pd.DataFrame({"sku": [k], "deal_price": [price]}), products, sku_map, target).iloc[0]
+            if pd.isna(r["cost"]) or r["cost"] <= 0:
+                st.warning("الصنف ده مالوش آخر سعر شراء في Odoo — اربطه من **Upload and Odoo → SKU mapping**.")
+            else:
+                color = {"🟢": "#1e9e5a", "🟡": "#f2a900", "🔴": "#d64545"}.get(r["verdict"][:1], "#888")
+                st.markdown(f"<div style='border-right:6px solid {color};background:#fafafa;padding:10px 14px;"
+                            f"border-radius:8px;font-size:1.1rem'><b>{r['verdict']}</b> · ربح "
+                            f"<b>{r['profit']:,.2f} SAR</b> في القطعة · هامش <b>{r['margin']:.1%}</b></div>",
+                            unsafe_allow_html=True)
+                c1, c2, c3, c4 = st.columns(4)
+                c1.metric("الربح في القطعة", f"{r['profit']:,.2f} SAR",
+                          None if pd.isna(r["profit_now"]) else f"{r['profit'] - r['profit_now']:+,.2f} عن الحالي")
+                c2.metric("هامش الربح", f"{r['margin']:.1%}",
+                          None if pd.isna(r["margin_now"]) else f"{(r['margin'] - r['margin_now']) * 100:+.1f} نقطة")
+                c3.metric("سعر التعادل", f"{r['break_even_price']:,.2f}")
+                c4.metric(f"أقل سعر لهامش {target:.0%}", f"{r['target_price']:,.2f}")
+                with st.expander("تفصيل الحساب"):
+                    st.markdown(
+                        f"- سعر الديل: **{price:,.2f}** · من غير ضريبة ({r['tax_rate']:.0%}): **{r['price_ex_vat']:,.2f}**\n"
+                        f"- رسوم نون ({r['fee_source']}): عمولة **{r['referral_fee']:,.2f}** + شحن "
+                        f"**{r['outbound_fee']:,.2f}** = **{r['fee_total']:,.2f}**\n"
+                        f"- التكلفة: **{r['cost']:,.2f}**" + (f" ({r['pack_qty']:g} قطع)" if r["pack_qty"] > 1 else "")
+                        + f"\n- الربح: {r['price_ex_vat']:,.2f} − {r['fee_total']:,.2f} − {r['cost']:,.2f} = "
+                        f"**{r['profit']:,.2f}** · الهامش = {r['profit']:,.2f} ÷ {r['price_ex_vat']:,.2f} = "
+                        f"**{r['margin']:.1%}**\n"
+                        + (f"- بالسعر الحالي ({r['current_price']:,.2f}): ربح **{r['profit_now']:,.2f}** · "
+                           f"هامش **{r['margin_now']:.1%}** · تخفيض الديل **{r['discount']:.1%}**"
+                           if pd.notna(r["current_price"]) else "- مفيش مبيعات آخر 30 يوم للمقارنة"))
+
+    # --- list of SKUs
+    st.divider()
+    st.subheader("قائمة أصناف")
+    t1, t2 = st.tabs(["✍️ اكتب أو الصق", "📄 ارفع Excel"])
+    with t1:
+        st.caption("الصق من Excel عمودين: الـ SKU (أو كود نون أو الباركود) وسعر الديل شامل الضريبة.")
+        ed = st.data_editor(pd.DataFrame({"sku": pd.Series(dtype=str), "deal_price": pd.Series(dtype=float)}),
+                            num_rows="dynamic", key="deal_editor", width="stretch",
+                            column_config={"sku": st.column_config.TextColumn("SKU", required=True),
+                                           "deal_price": st.column_config.NumberColumn("سعر الديل", min_value=0.0,
+                                                                                       format="%.2f")})
+    with t2:
+        st.download_button("⬇️ نموذج Excel فاضي",
+                           ui.to_excel(pd.DataFrame({"SKU": ["6223002641604"], "Deal Price": [99.0]})),
+                           "deal_template.xlsx")
+        df_up = st.file_uploader("ملف فيه عمود SKU وعمود السعر", type=["xlsx", "csv"], key="deal_file")
+    rows = ed.dropna(subset=["sku"])
+    if df_up is not None:
+        try:
+            raw = ingest.read_file(df_up.name, df_up.getvalue())
+            low = {str(c).strip().lower(): c for c in raw.columns}
+            sk = next((low[c] for c in low if c in ("sku", "psku", "partner sku", "partner_sku", "noon sku",
+                                                     "barcode", "الصنف", "الكود")), raw.columns[0])
+            pr = next((low[c] for c in low if "price" in c or "سعر" in c), raw.columns[1] if raw.shape[1] > 1 else None)
+            if pr is None:
+                raise ValueError("مش لاقي عمود السعر.")
+            rows = pd.concat([rows, pd.DataFrame({"sku": raw[sk], "deal_price": raw[pr]})], ignore_index=True)
+        except Exception as e:
+            st.error(f"مش قادر أقرا الملف: {e}")
+    if len(rows):
+        res = calc.deal_eval(rows, products, sku_map, target)
+        v = res["verdict"]
+        st.markdown(f"🟢 كسبان: **{(v == '🟢 كسبان').sum()}** · 🟡 تحت الهامش: **{(v == '🟡 كسبان تحت الهامش').sum()}** · "
+                    f"🔴 خسران: **{(v == '🔴 خسران').sum()}** · ⚪ مفيش تكلفة: **{(v == '⚪ مفيش تكلفة').sum()}**")
+        ui.report_table(res.sort_values("margin"), ["partner_sku", "title", "deal_price", "current_price", "discount",
+                                                    "cost", "fee_total", "profit", "margin", "verdict", "profit_now",
+                                                    "margin_now", "break_even_price", "target_price", "units_30",
+                                                    "fee_source"],
+                        deal_cfg, "noon_deal", "🔥 نتيجة الديل", ("partner_sku", "title"))
+    st.stop()
 
 # ---------------------------------------------------------------- Price Comp (noon recommended prices)
 if mode == PRICE_COMP:

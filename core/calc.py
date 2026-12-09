@@ -776,3 +776,117 @@ def _freshness(version, account):
             "daily": q("SELECT MAX(order_day) FROM daily_sales WHERE account = :a"),
             "monthly": q("SELECT MAX(substr(order_ts, 1, 10)) FROM sales WHERE account = :a"),
             "grn": q("SELECT MAX(grn_date) FROM grn_lines WHERE account = :a")}
+
+
+# ---------------------------------------------------------------- noon deal: profit at a proposed deal price
+def deal_catalog(account=None):
+    """SKUs of the open account for the deal picker: from the latest stock file and the sales, with the
+    average selling price of the last 30 days of sales."""
+    return _deal_catalog(data_version(), _acc(account))
+
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=12)
+def _deal_catalog(version, account):
+    cols = ["noon_sku", "partner_sku", "title", "brand", "family"]
+    parts = []
+    stock, _ = latest_noon_stock(account=account)
+    if len(stock):
+        parts.append(stock[cols])
+    dem = demand(account)
+    if len(dem):
+        parts.append(dem.sort_values("order_day", ascending=False)[cols])
+    if not parts:
+        return pd.DataFrame(columns=cols + ["current_price", "units_30"])
+    cat = pd.concat(parts, ignore_index=True)
+    cat = cat[cat["partner_sku"].notna() | cat["noon_sku"].notna()]
+    cat["partner_sku"] = cat["partner_sku"].fillna(cat["noon_sku"]).astype(str)
+    cat = cat.groupby("partner_sku", as_index=False).agg(
+        noon_sku=("noon_sku", "first"), title=("title", "first"), brand=("brand", "first"),
+        family=("family", "first"))
+    if len(dem):
+        recent = dem[dem["order_day"] >= dem["order_day"].max() - pd.Timedelta(days=29)]
+        cat["current_price"] = cat["partner_sku"].map(recent.groupby("partner_sku")["offer_price"].mean())
+        cat["units_30"] = cat["partner_sku"].map(recent.groupby("partner_sku").size()).fillna(0)
+    else:
+        cat["current_price"], cat["units_30"] = np.nan, 0
+    return cat.sort_values("units_30", ascending=False).reset_index(drop=True)
+
+
+def _with_dims(g):
+    """size_tier, chg_weight, dims_from_file per row from the latest stock files (noon sku, then partner sku)."""
+    dims = sku_dimensions()
+    by_noon = dims.set_index("noon_sku") if len(dims) else None
+    by_partner = dims.drop_duplicates("partner_sku").set_index("partner_sku") if len(dims) else None
+    tiers, weights, ok = [], [], []
+    for r in g.itertuples():
+        row = None
+        if by_noon is not None and r.noon_sku in by_noon.index:
+            row = by_noon.loc[r.noon_sku]
+        elif by_partner is not None and r.partner_sku in by_partner.index:
+            row = by_partner.loc[r.partner_sku]
+        if row is not None and pd.notna(row["size_tier"]):
+            tiers.append(row["size_tier"]); weights.append(row["chg_weight"]); ok.append(True)
+        else:
+            tiers.append(noon_fees.DEFAULT_TIER); weights.append(noon_fees.DEFAULT_WEIGHT); ok.append(False)
+    return g.assign(size_tier=tiers, chg_weight=weights, dims_from_file=ok)
+
+
+def deal_eval(rows, products, sku_map, target_margin, account=None):
+    """rows: sku (partner sku, noon sku or barcode) + deal_price (incl VAT).
+    Profit per unit at the deal price = price / (1 + VAT) - noon fees (ex VAT) - cost; margin on price ex VAT.
+    Fees: Wadi Enaya Health & Nutrition flat 20%, otherwise the noon FBN fee table."""
+    acc = _acc(account)
+    cat = deal_catalog(acc)
+    by_partner = cat.set_index("partner_sku")
+    by_noon = cat.dropna(subset=["noon_sku"]).drop_duplicates("noon_sku").set_index("noon_sku")
+    g = rows.copy()
+    g["sku"] = g["sku"].astype(str).str.strip().str.replace(r"\.0$", "", regex=True)
+    g["deal_price"] = pd.to_numeric(g["deal_price"], errors="coerce")
+    g = g[(g["sku"] != "") & (g["sku"] != "nan")].reset_index(drop=True)
+    if g.empty:
+        return g
+    g["partner_sku"] = [k if k in by_partner.index else (by_noon.at[k, "partner_sku"] if k in by_noon.index else k)
+                        for k in g["sku"]]
+    for c in ["noon_sku", "title", "brand", "family", "current_price", "units_30"]:
+        g[c] = [by_partner.at[k, c] if k in by_partner.index else None for k in g["partner_sku"]]
+    g["current_price"] = pd.to_numeric(g["current_price"], errors="coerce")
+    g = _with_dims(g)
+    m = match_products(g["partner_sku"], products, sku_map)
+    g = g.merge(m.drop_duplicates("partner_sku"), on="partner_sku", how="left")
+    p = apply_cost(products).set_index("odoo_id") if len(products) else None
+    g["pack_qty"] = g["pack_qty"].fillna(1)
+    g["cost"] = (g["odoo_id"].map(p["eff_cost"]) * g["pack_qty"]) if p is not None else np.nan
+    g["tax_rate"] = (g["odoo_id"].map(p["tax_rate"]) if p is not None else np.nan)
+    g["tax_rate"] = pd.to_numeric(g["tax_rate"], errors="coerce").fillna(DEFAULT_TAX)
+    if p is not None:
+        g["title"] = g["title"].fillna(g["odoo_id"].map(p["name"]))
+    g["title"] = g["title"].fillna(g["partner_sku"])
+
+    def at_price(col):
+        f = [noon_fees.fees(r.family, getattr(r, col), r.size_tier, r.chg_weight, acc)
+             if pd.notna(getattr(r, col)) else (np.nan, np.nan, np.nan, "") for r in g.itertuples()]
+        ref, out, tot = (pd.Series([x[i] for x in f], index=g.index, dtype=float) for i in range(3))
+        ex = g[col] / (1 + g["tax_rate"])
+        profit = ex - tot - g["cost"]
+        return ref, out, tot, ex, profit, profit / ex, [x[3] for x in f]
+
+    ref, out, tot, ex, profit, margin, labels = at_price("deal_price")
+    g["price_ex_vat"], g["referral_fee"], g["outbound_fee"], g["fee_total"] = ex, ref, out, tot
+    g["profit"], g["margin"] = profit, margin
+    g["fee_source"] = [("Health & Nutrition 20% (وادي عناية)" if "flat" in lb else "جدول نون FBN")
+                       + ("" if ok or "flat" in lb else " · مقاس افتراضي") for lb, ok in zip(labels, g["dims_from_file"])]
+    _, _, _, _, p_now, m_now, _ = at_price("current_price")
+    g["profit_now"], g["margin_now"] = p_now, m_now
+    g["break_even_price"] = [noon_fees.price_for_margin(r.cost, r.family, r.size_tier, r.chg_weight, r.tax_rate, 0,
+                                                        acc) if pd.notna(r.cost) and r.cost > 0 else np.nan
+                             for r in g.itertuples()]
+    g["target_price"] = [noon_fees.price_for_margin(r.cost, r.family, r.size_tier, r.chg_weight, r.tax_rate,
+                                                    target_margin, acc) if pd.notna(r.cost) and r.cost > 0 else np.nan
+                         for r in g.itertuples()]
+    g["discount"] = 1 - g["deal_price"] / g["current_price"]
+    no_cost = g["cost"].isna() | (g["cost"] <= 0)
+    g.loc[no_cost, ["profit", "margin", "profit_now", "margin_now"]] = np.nan
+    g["verdict"] = np.select(
+        [no_cost, g["deal_price"].isna(), g["profit"] < 0, g["margin"] < target_margin],
+        ["⚪ مفيش تكلفة", "—", "🔴 خسران", "🟡 كسبان تحت الهامش"], "🟢 كسبان")
+    return g

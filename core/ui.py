@@ -133,6 +133,14 @@ def report_table(df, columns, column_config, filename, title, search_cols=("name
     st.download_button("⬇️ تحميل Excel", _xlsx, f"{filename}.xlsx", key=f"dl_{filename}")
 
 
+def to_excel(df):
+    import io
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as w:
+        df.to_excel(w, index=False, sheet_name="Sheet1")
+    return buf.getvalue()
+
+
 def money(x):
     return "—" if pd.isna(x) else f"{x:,.0f}"
 
