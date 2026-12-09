@@ -222,7 +222,9 @@ cfg = {
 }
 month_cols = list(reversed(df.attrs.get("month_cols", [])))  # newest month first
 for c in month_cols:
-    cfg[c] = num(f"مبيعات {c.replace('sales_', '')}")
+    mth = c.replace("sales_", "")
+    # the month still running shows up to which day its sales are uploaded
+    cfg[c] = num(f"مبيعات {mth} (لحد {end:%d %b})" if mth == f"{end:%Y-%m}" else f"مبيعات {mth}")
 search = ("title", "partner_sku", "noon_sku", "brand", "last_vendor")
 
 if open_ == "active":
