@@ -46,8 +46,8 @@ if mode == DEAL:
         "target_price": m2(f"أقل سعر لهامش {target:.0%}"),
         "units_30": st.column_config.NumberColumn("مبيعات 30 يوم", format="%d"), "fee_source": "الرسوم من",
         "pack_qty": st.column_config.NumberColumn("قطع/باكدج", format="%g")}
-    COLS = ["partner_sku", "title", "category", "original_price", "current_price", "offer_price", "disc_offer",
-            "profit_offer", "margin_offer", "reco_price", "disc_reco", "profit_reco", "margin_reco", "decision",
+    COLS = ["partner_sku", "title", "category", "original_price", "current_price", "offer_price",
+            "profit_offer", "margin_offer", "reco_price", "profit_reco", "margin_reco", "decision",
             "suggested_price", "margin_suggested", "cost", "break_even_price", "target_price", "units_30",
             "fee_source"]
     RULES = (f"**القرار:** ✅ سعر نون بيحقق هامش {target:.0%} أو أكتر · ✏️ نرد بأقل سعر بيحقق {target:.0%} "
