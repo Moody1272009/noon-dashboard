@@ -848,7 +848,10 @@ def deal_eval(rows, products, sku_map, target_margin, account=None):
     g["partner_sku"] = [k if k in by_partner.index else (by_noon.at[k, "partner_sku"] if k in by_noon.index else k)
                         for k in g["sku"]]
     for c in ["noon_sku", "title", "brand", "family", "current_price", "units_30"]:
-        g[c] = [by_partner.at[k, c] if k in by_partner.index else None for k in g["partner_sku"]]
+        known = [by_partner.at[k, c] if k in by_partner.index else None for k in g["partner_sku"]]
+        if f"{c}_hint" in g:  # values from the uploaded file fill what the catalog does not have
+            known = pd.Series(known, index=g.index).where(lambda x: x.notna(), g[f"{c}_hint"])
+        g[c] = known
     g["current_price"] = pd.to_numeric(g["current_price"], errors="coerce")
     g = _with_dims(g)
     m = match_products(g["partner_sku"], products, sku_map)
@@ -889,4 +892,62 @@ def deal_eval(rows, products, sku_map, target_margin, account=None):
     g["verdict"] = np.select(
         [no_cost, g["deal_price"].isna(), g["profit"] < 0, g["margin"] < target_margin],
         ["⚪ مفيش تكلفة", "—", "🔴 خسران", "🟡 كسبان تحت الهامش"], "🟢 كسبان")
+    return g
+
+
+# ---------------------------------------------------------------- noon deal file (offer price vs noon reco price)
+DEAL_FILE_COLS = {"partner_sku", "offer_price", "Reco price"}
+
+
+def category_family(cat):
+    """noon category display name -> fee table family code ("Food & Beverages" -> food_beverage)."""
+    if not isinstance(cat, str) or not cat.strip():
+        return None
+    code = "_".join(cat.lower().replace("&", " ").split())
+    return {"food_beverages": "food_beverage"}.get(code, code)
+
+
+def deal_file(raw, products, sku_map, target_margin, account=None):
+    """Profit and margin at our offer price and at noon's recommended price for every SKU of a noon deal
+    file, and what to send back: accept noon's price, the lowest price for the target margin, keep the offer,
+    or skip the deal."""
+    d = raw.copy()
+    d.columns = [str(c).strip() for c in d.columns]
+    rows = pd.DataFrame({
+        "sku": d["partner_sku"], "deal_price": pd.to_numeric(d["offer_price"], errors="coerce"),
+        "noon_sku_hint": d.get("sku_code"), "title_hint": d.get("title"),
+        "family_hint": d["category"].map(category_family) if "category" in d else None,
+        "category": d.get("category"),
+        "original_price": pd.to_numeric(d["original_price"], errors="coerce") if "original_price" in d else np.nan,
+        "reco_price": pd.to_numeric(d["Reco price"], errors="coerce"), "row_no": range(len(d))})
+    g = deal_eval(rows, products, sku_map, target_margin, account)
+    acc = _acc(account)
+    g = g.rename(columns={"deal_price": "offer_price", "profit": "profit_offer", "margin": "margin_offer",
+                          "fee_total": "fee_offer"})
+    f = [noon_fees.fees(r.family, r.reco_price, r.size_tier, r.chg_weight, acc)[2] if pd.notna(r.reco_price)
+         else np.nan for r in g.itertuples()]
+    g["fee_reco"] = f
+    g["profit_reco"] = g["reco_price"] / (1 + g["tax_rate"]) - g["fee_reco"] - g["cost"]
+    g["margin_reco"] = g["profit_reco"] / (g["reco_price"] / (1 + g["tax_rate"]))
+    g["disc_offer"] = 1 - g["offer_price"] / g["original_price"]
+    g["disc_reco"] = 1 - g["reco_price"] / g["original_price"]
+    no_cost = g["cost"].isna() | (g["cost"] <= 0)
+    g.loc[no_cost, ["profit_reco", "margin_reco"]] = np.nan
+    tp = np.ceil(g["target_price"] * 100) / 100
+    accept = g["margin_reco"] >= target_margin
+    lower = ~accept & (tp > g["reco_price"].fillna(-1)) & (tp <= g["offer_price"])
+    keep = ~accept & ~lower & (g["profit_offer"] >= 0)
+    g["decision"] = np.select([no_cost, accept, lower, keep, g["profit_offer"] < 0],
+                              ["⚪ مالوش تكلفة", "✅ اقبل سعر نون", "✏️ نزّل للسعر المقترح", "⚠️ خليك على الأوفر",
+                               "❌ ماتدخلش الديل"], "—")
+    g["suggested_price"] = np.select([accept, lower, keep], [g["reco_price"], tp, g["offer_price"]], np.nan)
+    g["suggested_price"] = np.where(no_cost, np.nan, g["suggested_price"])
+    g["margin_suggested"] = np.nan
+    has = g["suggested_price"].notna()
+    if has.any():
+        fs = [noon_fees.fees(r.family, r.suggested_price, r.size_tier, r.chg_weight, acc)[2]
+              for r in g[has].itertuples()]
+        ex = g.loc[has, "suggested_price"] / (1 + g.loc[has, "tax_rate"])
+        g.loc[has, "profit_suggested"] = ex - fs - g.loc[has, "cost"]
+        g.loc[has, "margin_suggested"] = g.loc[has, "profit_suggested"] / ex
     return g

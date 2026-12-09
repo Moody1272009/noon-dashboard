@@ -85,7 +85,64 @@ if mode == DEAL:
     # --- list of SKUs
     st.divider()
     st.subheader("قائمة أصناف")
-    t1, t2 = st.tabs(["✍️ اكتب أو الصق", "📄 ارفع Excel"])
+    t1, t2, t3 = st.tabs(["✍️ اكتب أو الصق", "📄 ارفع Excel", "🔥 ملف ديل نون"])
+    with t3:
+        st.caption(f"ارفع ملف الديل زي ما نون بيبعته (partner_sku · offer_price · Reco price …). "
+                   f"بيتحسب على حساب **{accounts.label(accounts.current())}** ومش بيتحفظ. "
+                   "الربح والهامش على **سعر الأوفر** و**سعر نون المقترح** بس؛ السعر الأصلي للعرض والتخفيض.")
+        nf = st.file_uploader("ملف ديل نون", type=["csv", "xlsx"], key="deal_noon_file", label_visibility="collapsed")
+        if nf is not None:
+            try:
+                nraw = ingest.read_file(nf.name, nf.getvalue())
+                nraw.columns = [str(c).strip() for c in nraw.columns]
+                if not calc.DEAL_FILE_COLS <= set(nraw.columns):
+                    raise ValueError("الملف لازم يكون فيه الأعمدة: partner_sku و offer_price و Reco price.")
+                dg = calc.deal_file(nraw, products, sku_map, target)
+            except Exception as e:
+                st.error(f"مش قادر أقرا الملف: {e}")
+                dg = None
+            if dg is not None:
+                dec = dg["decision"]
+                DECS = [("accept", "✅ اقبل سعر نون", "#1e9e5a"), ("lower", "✏️ نزّل للسعر المقترح", "#2a6fdb"),
+                        ("keep", "⚠️ خليك على الأوفر", "#f2a900"), ("skip", "❌ ماتدخلش الديل", "#d64545"),
+                        ("nocost", "⚪ مالوش تكلفة", "#8e44ad")]
+                pick = ui.card_buttons([("all", "كل الأصناف", f"{len(dg):,}", "#555")] +
+                                       [(k, lb, f"{int((dec == lb).sum()):,}", c) for k, lb, c in DECS],
+                                       key="dealfile", default="all", per_row=6)
+                show = dg if pick == "all" else dg[dec == dict((k, lb) for k, lb, _ in DECS)[pick]]
+                st.caption(f"**القرار:** ✅ سعر نون بيحقق هامش {target:.0%} أو أكتر · ✏️ أقل سعر بيحقق "
+                           f"{target:.0%} (بين سعر نون والأوفر) · ⚠️ الأوفر كسبان بس تحت {target:.0%} · "
+                           "❌ حتى الأوفر خسران · ⚪ مش مربوط بآخر سعر شراء في Odoo.")
+                fcfg = dict(deal_cfg, **{
+                    "category": "الفئة", "original_price": m2("السعر الأصلي"), "offer_price": m2("سعر الأوفر"),
+                    "disc_offer": pct("تخفيض الأوفر"), "profit_offer": m2("ربح الأوفر"),
+                    "margin_offer": pct("هامش الأوفر"), "reco_price": m2("سعر نون"),
+                    "disc_reco": pct("تخفيض نون"), "profit_reco": m2("ربح سعر نون"),
+                    "margin_reco": pct("هامش سعر نون"), "decision": "القرار",
+                    "suggested_price": m2("السعر المقترح منّا"), "margin_suggested": pct("هامش المقترح")})
+                fcols = ["partner_sku", "title", "category", "original_price", "offer_price", "disc_offer",
+                         "profit_offer", "margin_offer", "reco_price", "disc_reco", "profit_reco", "margin_reco",
+                         "decision", "suggested_price", "margin_suggested", "cost", "break_even_price",
+                         "target_price", "units_30", "fee_source"]
+                ui.report_table(show.sort_values("margin_reco"), fcols, fcfg, f"noon_deal_file_{pick}",
+                                "🔥 ملف ديل نون", ("partner_sku", "title", "noon_sku"))
+
+                def _back():  # noon's own columns + our suggested price, then the details sheet
+                    import io
+                    out = nraw.copy()
+                    by_row = dg.set_index("row_no")
+                    for c, r in [("suggested_price", 2), ("decision", None), ("margin_offer", 4),
+                                 ("margin_reco", 4)]:
+                        v = by_row[c].reindex(range(len(out)))
+                        out[c] = (v.round(r) if r else v).values
+                    buf = io.BytesIO()
+                    with pd.ExcelWriter(buf, engine="openpyxl") as w:
+                        out.to_excel(w, index=False, sheet_name="noon deal")
+                        dg[fcols].to_excel(w, index=False, sheet_name="details")
+                    return buf.getvalue()
+
+                st.download_button("⬇️ ملف الديل بالسعر المقترح منّا (Excel)", _back,
+                                   f"deal_{accounts.current()}_suggested.xlsx", key="dl_deal_back")
     with t1:
         st.caption("الصق من Excel عمودين: الـ SKU (أو كود نون أو الباركود) وسعر الديل شامل الضريبة.")
         ed = st.data_editor(pd.DataFrame({"sku": pd.Series(dtype=str), "deal_price": pd.Series(dtype=float)}),
