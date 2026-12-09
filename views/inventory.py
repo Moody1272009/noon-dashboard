@@ -220,21 +220,21 @@ cfg = {
     "last_vendor": st.column_config.TextColumn("المورد"),
     "status": st.column_config.TextColumn("الحالة"),
 }
-month_cols = df.attrs.get("month_cols", [])
+month_cols = list(reversed(df.attrs.get("month_cols", [])))  # newest month first
 for c in month_cols:
     cfg[c] = num(f"مبيعات {c.replace('sales_', '')}")
 search = ("title", "partner_sku", "noon_sku", "brand", "last_vendor")
 
 if open_ == "active":
     ui.report_table(active.sort_values("units_sold", ascending=False),
-                    ["partner_sku", "title", "brand", "saleable", "inbound", "last_month_sales", "units_sold",
+                    ["partner_sku", "title", "brand", "saleable", "inbound"] + month_cols + ["units_sold",
                      "oos_days", "rate_7", "rate_long", "daily_rate", "days_of_cover", "cost", "stock_value", "status"],
                     cfg, "noon_stock_active", "كل المنتجات النشطة في نون", search)
 elif open_ == "value":
     t = active[active["stock_value"] > 0].sort_values("stock_value", ascending=False)
     t = t.assign(share=t["stock_value"] / t["stock_value"].sum())
-    ui.report_table(t, ["partner_sku", "title", "saleable", "cost", "cost_basis", "stock_value", "share",
-                        "daily_rate", "days_of_cover"],
+    ui.report_table(t, ["partner_sku", "title", "saleable", "cost", "cost_basis", "stock_value", "share"]
+                    + month_cols + ["daily_rate", "days_of_cover"],
                     cfg, "noon_stock_value", "💰 قيمة المخزون في نون (المتاح × آخر سعر شراء)", search)
 elif open_ in ("send", "oos"):
     t = (send if open_ == "send" else oos).copy()
@@ -243,7 +243,7 @@ elif open_ in ("send", "oos"):
     st.caption(f"إجمالي الكمية المقترحة: **{t['send_qty'].sum():,.0f} قطعة** · "
                f"قيمتها بآخر سعر شراء: **{t['send_value'].sum():,.0f} SAR**")
     title = "🟠 منتجات محتاجة تتبعت لنون دلوقتي" if open_ == "send" else "🔴 منتجات خلصانة في نون وعليها طلب"
-    ui.report_table(t, ["partner_sku", "title", "brand", "saleable", "inbound", "last_month_sales", "oos_days",
+    ui.report_table(t, ["partner_sku", "title", "brand", "saleable", "inbound"] + month_cols + ["oos_days",
                         "rate_7", "rate_long", "daily_rate", "days_of_cover", "in_shipments", "send_qty", "cost",
                         "send_value", "last_vendor"],
                     cfg, f"noon_stock_{open_}", title, search)
@@ -254,8 +254,8 @@ elif open_ == "dead":
                     cfg, "noon_dead_stock", f"⚪ مخزون راكد في نون — مالوش مبيعات من {start:%d %b} لـ {end:%d %b}", search)
 elif open_ == "bad":
     ui.report_table(bad.sort_values("unsellable", ascending=False),
-                    ["partner_sku", "title", "brand", "unsellable", "unsellable_reasons", "saleable", "cost",
-                     "unsellable_value"],
+                    ["partner_sku", "title", "brand", "unsellable", "unsellable_reasons", "saleable"] + month_cols
+                    + ["cost", "unsellable_value"],
                     cfg, "noon_unsellable", "🟣 مخزون غير قابل للبيع في نون (تالف / منتهي / تحت المراجعة / مرتجع)",
                     search)
 
@@ -265,8 +265,8 @@ elif open_ == "lost":
                f"لـ {end:%d %b}. القطع الضايعة = أيام النفاد × سرعة البيع، والقيمة بمتوسط سعر البيع. "
                "الأيام اللي مفيهاش ملف مخزون مش بتتحسب نفاد. "
                f"الإجمالي: **{t['lost_units'].sum():,.0f} قطعة · {t['lost_value'].sum():,.0f} SAR**")
-    ui.report_table(t, ["partner_sku", "title", "brand", "saleable", "inbound", "oos_days", "daily_rate",
-                        "lost_units", "avg_price", "lost_value", "in_shipments", "send_qty", "status"],
+    ui.report_table(t, ["partner_sku", "title", "brand", "saleable", "inbound"] + month_cols
+                    + ["oos_days", "daily_rate", "lost_units", "avg_price", "lost_value", "in_shipments", "send_qty", "status"],
                     cfg, "noon_lost_sales", "💸 مبيعات ضايعة بسبب نفاد المخزون", search)
 
 elif open_ == "recon":
