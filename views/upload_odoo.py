@@ -10,7 +10,8 @@ tab_up, tab_odoo, tab_map, tab_files = st.tabs(
 
 # ---------------------------------------------------------------- upload
 with tab_up:
-    st.markdown("ارفع **Sales report** و **Transaction View** و **FBN live inventory** من نون (xlsx أو csv). "
+    st.markdown("ارفع **Sales report** و **Transaction View** و **FBN live inventory** و **Catalog export** "
+                "من نون (xlsx أو csv). الكتالوج بيحل محل القديم ومنه بتتاخد أسماء الأصناف وفئاتها. "
                 "التطبيق بيعرف كل ملف لوحده. ملف المخزون بيتحفظ بتاريخه، وصفحة Inventory بتستخدم آخر ملف. "
                 "الملفات بتتحفظ، ولو رفعت نفس الملف تاني مش هيتكرر. حالة الأوردر بتتحدث من آخر ملف.")
     cur_start = calc.data_start()
@@ -160,7 +161,7 @@ with tab_files:
         pick = a.selectbox("File", up["id"], format_func=lambda i: f"#{i} · {up.set_index('id').loc[i, 'filename']}")
         content = db.read("SELECT filename, content FROM uploads WHERE id = :i", i=int(pick)).iloc[0]
         if content["content"] is None:
-            a.caption("الملف الأصلي مش متحفظ (ملخص مبيعات يومية، أو ملف مخزون أقدم من 30 يوم).")
+            a.caption("الملف الأصلي مش متحفظ (كتالوج، أو ملخص مبيعات يومية، أو ملف مخزون أقدم من 30 يوم).")
         else:
             a.download_button("⬇️ Download original file", bytes(content["content"]), content["filename"])
         if b.button("🗑️ Delete this file and its rows", disabled=not auth.can("delete")):

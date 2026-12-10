@@ -35,7 +35,7 @@ if mode == DEAL:
     deal_cfg = {
         "partner_sku": st.column_config.TextColumn("SKU"), "title": st.column_config.TextColumn("المنتج", width="large"),
         "brand": "brand", "category": "الفئة", "original_price": m2("السعر الأصلي"),
-        "current_price": m2("متوسط سعر البيع آخر 30 يوم"),
+        "current_price": m2("متوسط سعر البيع آخر 30 يوم"), "noon_price_now": m2("سعرنا الحالي على نون"),
         "offer_price": m2("💚 سعرنا"), "disc_offer": pct("تخفيض سعرنا"), "profit_offer": m2("ربح سعرنا"),
         "margin_offer": pct("هامش سعرنا"),
         "reco_price": m2("🟠 سعر نون"), "disc_reco": pct("تخفيض سعر نون"), "profit_reco": m2("ربح سعر نون"),
@@ -46,7 +46,7 @@ if mode == DEAL:
         "target_price": m2(f"أقل سعر لهامش {target:.0%}"),
         "units_30": st.column_config.NumberColumn("مبيعات 30 يوم", format="%d"), "fee_source": "الرسوم من",
         "pack_qty": st.column_config.NumberColumn("قطع/باكدج", format="%g")}
-    COLS = ["partner_sku", "title", "category", "original_price", "current_price", "offer_price",
+    COLS = ["partner_sku", "title", "category", "original_price", "noon_price_now", "current_price", "offer_price",
             "profit_offer", "margin_offer", "reco_price", "profit_reco", "margin_reco", "decision",
             "suggested_price", "margin_suggested", "cost", "break_even_price", "target_price", "units_30",
             "fee_source"]
@@ -77,7 +77,10 @@ if mode == DEAL:
         k = st.selectbox("الصنف (دوّر بالاسم أو الـ SKU)", cat["partner_sku"], index=None, key="deal_sku",
                          placeholder="اكتب اسم المنتج أو الكود…",
                          format_func=lambda x: f"{cat.set_index('partner_sku').at[x, 'title'] or ''} · {x}")
-        cur = cat.set_index("partner_sku")["current_price"].get(k) if k else None
+        ci = cat.set_index("partner_sku")
+        cur = ci["current_price"].get(k) if k else None
+        if (cur is None or pd.isna(cur)) and k:  # no recent sales: start from today's price on noon
+            cur = ci["noon_price_now"].get(k)
         a, b = st.columns(2)
         ours = a.number_input(OUR, 0.0, value=float(round(cur, 2)) if cur and pd.notna(cur) else 0.0, step=1.0,
                               key=f"deal_our_{k}")
@@ -111,11 +114,13 @@ if mode == DEAL:
                         y.metric("الهامش", f"{r['margin_reco']:.1%}")
                     else:
                         st.caption("اكتب سعر نون عشان يتقارن بسعرنا ويطلعلك السعر اللي ترد بيه.")
-                c3, c4, c5 = st.columns(3)
+                c3, c4, c5, c6 = st.columns(4)
                 c3.metric("سعر التعادل", f"{r['break_even_price']:,.2f}")
                 c4.metric(f"أقل سعر لهامش {target:.0%}", f"{r['target_price']:,.2f}")
                 c5.metric("متوسط سعر البيع آخر 30 يوم", "—" if pd.isna(r["current_price"])
                           else f"{r['current_price']:,.2f}")
+                c6.metric("سعرنا الحالي على نون", "—" if pd.isna(r["noon_price_now"])
+                          else f"{float(r['noon_price_now']):,.2f}")
                 with st.expander("تفصيل الحساب"):
                     st.markdown(
                         f"- {OUR}: **{ours:,.2f}** · من غير ضريبة ({r['tax_rate']:.0%}): **{r['price_ex_vat']:,.2f}**\n"

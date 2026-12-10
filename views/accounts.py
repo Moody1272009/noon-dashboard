@@ -37,6 +37,7 @@ for col, (acc, name) in zip(cols, mine.items()):
         st.caption(f"آخر رفع مبيعات: {str(up.get('sales', '—'))[:10]}  \n"
                    f"آخر Transaction View: {str(up.get('transactions', '—'))[:10]}  \n"
                    f"آخر مبيعات يومية: {str(up.get('daily_sales', '—'))[:10]}  \n"
+                   f"آخر كتالوج: {str(up.get('catalog', '—'))[:10]}  \n"
                    f"آخر مخزون: {stock_day.iloc[0] if len(stock_day) and stock_day.iloc[0] else '—'}")
         if st.button(f"ادخل على {name} ←", key=f"acc_{acc}", type="primary", width="stretch"):
             accounts.select(acc)

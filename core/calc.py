@@ -639,6 +639,11 @@ def noon_stock_forecast(items, products, stock, channels, window_days, horizon_d
         df = pd.concat([df, extra])
     if df["title"].isna().any():
         df = fill_titles(df.rename_axis("noon_sku").reset_index()).set_index("noon_sku")
+    nc = noon_catalog()
+    if len(nc):
+        n = nc.drop_duplicates("noon_sku").set_index("noon_sku")
+        for c in ["family", "brand"]:
+            df[c] = df[c].fillna(df.index.to_series().map(n[c]))
     rates, start, days_used = sales_rates(ch, snaps, channels, end, window_days, short_weight, df.index)
     df = df.join(rates[["units_sold", "oos_days", "rate_7", "rate_long", "daily_rate"]])
     for c in ["units_sold", "oos_days", "rate_long", "daily_rate"]:
@@ -789,6 +794,8 @@ def deal_catalog(account=None):
 
 @st.cache_data(ttl=3600, show_spinner=False, max_entries=12)
 def _deal_catalog(version, account):
+    """One row per noon SKU: noon catalog, latest stock file and sales. Names / family / brand come from the
+    catalog first. current_price = average selling price of the last 30 days; noon_price_now = catalog price."""
     cols = ["noon_sku", "partner_sku", "title", "brand", "family"]
     parts = []
     stock, _ = latest_noon_stock(account=account)
@@ -797,21 +804,43 @@ def _deal_catalog(version, account):
     dem = demand(account)
     if len(dem):
         parts.append(dem.sort_values("order_day", ascending=False)[cols])
+    nc = noon_catalog(account)
+    if len(nc):
+        parts.append(nc[cols])
     if not parts:
-        return pd.DataFrame(columns=cols + ["current_price", "units_30"])
+        return pd.DataFrame(columns=cols + ["current_price", "units_30", "noon_price_now"])
     cat = pd.concat(parts, ignore_index=True)
     cat = cat[cat["partner_sku"].notna() | cat["noon_sku"].notna()]
     cat["partner_sku"] = cat["partner_sku"].fillna(cat["noon_sku"]).astype(str)
-    cat = cat.groupby("partner_sku", as_index=False).agg(
-        noon_sku=("noon_sku", "first"), title=("title", "first"), brand=("brand", "first"),
-        family=("family", "first"))
+    cat["key"] = cat["noon_sku"].fillna("P:" + cat["partner_sku"])
+    cat = cat.groupby("key", as_index=False, sort=False).agg(
+        noon_sku=("noon_sku", "first"), partner_sku=("partner_sku", "first"), title=("title", "first"),
+        brand=("brand", "first"), family=("family", "first")).drop(columns="key")
+    cat = cat.drop_duplicates("partner_sku")
+    if len(nc):  # the catalog wins for names, family and brand
+        n = nc.set_index("noon_sku")
+        for c in ["title", "family", "brand"]:
+            cat[c] = cat["noon_sku"].map(n[c]).fillna(cat[c])
+        cat["noon_price_now"] = cat["noon_sku"].map(n["active_price"])
+    else:
+        cat["noon_price_now"] = np.nan
     if len(dem):
         recent = dem[dem["order_day"] >= dem["order_day"].max() - pd.Timedelta(days=29)]
-        cat["current_price"] = cat["partner_sku"].map(recent.groupby("partner_sku")["offer_price"].mean())
-        cat["units_30"] = cat["partner_sku"].map(recent.groupby("partner_sku").size()).fillna(0)
+        cat["current_price"] = cat["noon_sku"].map(recent.groupby("noon_sku")["offer_price"].mean())
+        cat["units_30"] = cat["noon_sku"].map(recent.groupby("noon_sku").size()).fillna(0)
     else:
         cat["current_price"], cat["units_30"] = np.nan, 0
     return fill_titles(cat.sort_values("units_30", ascending=False).reset_index(drop=True), account)
+
+
+def noon_catalog(account=None):
+    return _noon_catalog(data_version(), _acc(account))
+
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=12)
+def _noon_catalog(version, account):
+    return db.read("SELECT noon_sku, partner_sku, title, brand, family, barcodes, active_price, noon_status "
+                   "FROM noon_catalog WHERE account = :a", a=account)
 
 
 def _with_dims(g):
@@ -858,15 +887,32 @@ def deal_eval(rows, products, sku_map, target_margin, account=None):
         return no_zero.get(k.lstrip("0"), k)
 
     g["partner_sku"] = [resolve(k) for k in g["sku"]]
-    for c in ["noon_sku", "title", "brand", "family", "current_price", "units_30"]:
+    for c in ["noon_sku", "title", "brand", "family", "current_price", "units_30", "noon_price_now"]:
         known = [by_partner.at[k, c] if k in by_partner.index else None for k in g["partner_sku"]]
         if f"{c}_hint" in g:  # values from the uploaded file fill what the catalog does not have
             known = pd.Series(known, index=g.index).where(lambda x: x.notna(), g[f"{c}_hint"])
         g[c] = known
     g["current_price"] = pd.to_numeric(g["current_price"], errors="coerce")
+    g["noon_price_now"] = pd.to_numeric(g["noon_price_now"], errors="coerce")
     g = _with_dims(g)
-    m = match_products(g["partner_sku"], products, sku_map)
-    g = g.merge(m.drop_duplicates("partner_sku"), on="partner_sku", how="left")
+    m = match_products(g["partner_sku"], products, sku_map).drop_duplicates("partner_sku")
+    # not linked to Odoo by its code: try the barcodes from the noon catalog
+    nc = noon_catalog(acc)
+    miss = m[m["odoo_id"].isna()]["partner_sku"]
+    if len(miss) and len(nc) and len(products):
+        bc = nc.dropna(subset=["barcodes"]).drop_duplicates("partner_sku")
+        bc = bc.assign(key=bc["partner_sku"].astype(str).str.lstrip("0")).set_index("key")["barcodes"]
+        for psku in miss:
+            for code in str(bc.get(str(psku).lstrip("0"), "") or "").replace(";", ",").split(","):
+                code = code.strip()
+                if not code or code.lstrip("0") == str(psku).lstrip("0"):
+                    continue
+                hit = match_products(pd.Series([code]), products, sku_map).iloc[0]
+                if pd.notna(hit["odoo_id"]):
+                    m.loc[m["partner_sku"] == psku, ["odoo_id", "pack_qty", "match_type"]] = \
+                        [hit["odoo_id"], hit["pack_qty"], "catalog_barcode"]
+                    break
+    g = g.merge(m, on="partner_sku", how="left")
     p = apply_cost(products).set_index("odoo_id") if len(products) else None
     g["pack_qty"] = g["pack_qty"].fillna(1)
     g["cost"] = (g["odoo_id"].map(p["eff_cost"]) * g["pack_qty"]) if p is not None else np.nan
@@ -1005,10 +1051,14 @@ def fill_titles(df, account=None, title_col="title"):
         t = t.fillna(out["noon_sku"].map(by_noon))
     if "partner_sku" in out:
         t = t.fillna(out["partner_sku"].map(by_partner))
+        t = t.fillna(out["partner_sku"].astype(str).str.lstrip("0").map(  # 08817600 vs 8817600
+            by_partner.set_axis(by_partner.index.astype(str).str.lstrip("0")).loc[
+                lambda x: ~x.index.duplicated()]))
         miss = out.loc[t.isna(), "partner_sku"].dropna().astype(str).unique()
         if len(miss) and len(odoo):
             m = match_products(pd.Series(miss), odoo, _sku_map(data_version()))
-            names = m.merge(odoo[["odoo_id", "name"]], on="odoo_id", how="left") \
+            m["odoo_id"] = pd.to_numeric(m["odoo_id"], errors="coerce")
+            names = m.merge(odoo[["odoo_id", "name"]].astype({"odoo_id": float}), on="odoo_id", how="left") \
                 .drop_duplicates("partner_sku").set_index("partner_sku")["name"]
             t = t.fillna(out["partner_sku"].astype(str).map(names))
     out[title_col] = t
@@ -1017,8 +1067,11 @@ def fill_titles(df, account=None, title_col="title"):
 
 @st.cache_data(ttl=3600, show_spinner=False, max_entries=12)
 def _titles(version, account):
+    c = db.read("SELECT noon_sku, partner_sku, title FROM noon_catalog WHERE account = :a AND title IS NOT NULL",
+                a=account)
     s = db.read("SELECT noon_sku, partner_sku, title FROM noon_stock WHERE account = :a AND title IS NOT NULL "
                 "ORDER BY snapshot_at DESC", a=account)
+    s = pd.concat([c, s], ignore_index=True)
     items, products, _ = get_items(account)
     i = items[["noon_sku", "partner_sku", "product_name"]].rename(columns={"product_name": "title"}) \
         if len(items) else pd.DataFrame(columns=["noon_sku", "partner_sku", "title"])

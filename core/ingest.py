@@ -8,6 +8,7 @@ from core import accounts, db
 SALES_COLS = {"item_nr", "partner_sku", "status", "offer_price", "fulfillment_model", "order_timestamp"}
 TX_COLS = {"Item Nr", "Order Nr", "Transaction Type", "Net Proceeds", "Total"}
 STOCK_COLS = {"partner_sku", "sku", "qty", "inventory_type", "warehouse_code"}
+CATALOG_COLS = {"partner_sku", "sku_child", "noon_title", "family_code"}
 
 FULFILLMENT_NAMES = {
     "fulfilled by noon (fbn)": "Express",
@@ -35,6 +36,8 @@ def detect_kind(df):
         return "transactions"
     if STOCK_COLS <= cols:
         return "noon_stock"
+    if CATALOG_COLS <= cols:
+        return "catalog"
     return None
 
 
@@ -174,7 +177,10 @@ def ingest(name, content, account, uploaded_by=None):
     df.columns = [str(c).strip() for c in df.columns]
     kind = detect_kind(df)
     if kind is None:
-        raise ValueError("الملف ده مش Sales report ولا Transaction View ولا Inventory من نون — راجع الأعمدة.")
+        raise ValueError("الملف ده مش Sales report ولا Transaction View ولا Inventory ولا Catalog export من نون "
+                         "— راجع الأعمدة.")
+    if kind == "catalog":
+        return kind, save_catalog(df, name, account, uploaded_by)
     check_account(df, kind, account)
     upload_id = db.save_upload(kind, name, content, len(df), account, uploaded_by)
     loader = {"sales": load_sales, "transactions": load_transactions, "noon_stock": load_noon_stock}[kind]
@@ -207,3 +213,27 @@ def save_daily(raw, filename, account, uploaded_by=None):
     cutoff = (pd.Timestamp.now(tz="Asia/Riyadh") - pd.Timedelta(days=DAILY_KEEP_DAYS)).strftime("%Y-%m-%d")
     db.execute("DELETE FROM daily_sales WHERE account = :a AND order_day < :c", a=account, c=cutoff)
     return n, out["order_day"].min(), out["order_day"].max()
+
+
+# ---------------------------------------------------------------- noon catalog export (no file kept)
+def save_catalog(df, filename, account, uploaded_by=None):
+    """Replace the account's catalog: noon sku, partner sku, name, brand, family, barcodes, active price."""
+    found = set(df["id_partner"].dropna().astype(str).str.strip().str.replace(r"\.0$", "", regex=True)) \
+        if "id_partner" in df else set()
+    found.discard("")
+    if found and found != {str(account)}:
+        other = sorted(found - {str(account)})[0]
+        raise ValueError(f"الكتالوج ده تبع حساب **{accounts.label(other)}** مش {accounts.label(account)} — "
+                         "ادخل على الحساب الصح وارفعه من هناك.")
+    s = lambda c: df[c].astype(str).str.strip().replace({"nan": None, "": None}) if c in df else None  # noqa: E731
+    out = pd.DataFrame({"noon_sku": s("sku_child"), "partner_sku": s("partner_sku"), "title": s("noon_title"),
+                        "brand": s("noon_brand"), "family": s("family_code"), "barcodes": s("partner_barcodes"),
+                        "active_price": pd.to_numeric(df.get("active_price"), errors="coerce"),
+                        "noon_status": s("noon_status"), "is_active": s("is_active")})
+    out = out.dropna(subset=["noon_sku"]).drop_duplicates("noon_sku", keep="last")
+    upload_id = db.save_upload("catalog", filename, None, len(out), account, uploaded_by)
+    out["account"], out["upload_id"] = account, upload_id
+    out["row_key"] = account + ":" + out["noon_sku"]
+    db.execute("DELETE FROM noon_catalog WHERE account = :a", a=account)
+    db.execute("DELETE FROM uploads WHERE kind = 'catalog' AND account = :a AND id <> :u", a=account, u=upload_id)
+    return db.upsert(out, "noon_catalog", "row_key")

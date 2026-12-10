@@ -111,6 +111,11 @@ def _init(engine):
             row_key TEXT PRIMARY KEY, account TEXT, item_nr TEXT, order_day TEXT, partner_sku TEXT, noon_sku TEXT,
             fulfillment TEXT, status TEXT, offer_price DOUBLE PRECISION, brand TEXT, family TEXT,
             upload_id INTEGER)""",
+        # noon catalog export per account: names, family, brand, barcodes, current price (no file kept)
+        """CREATE TABLE IF NOT EXISTS noon_catalog (
+            row_key TEXT PRIMARY KEY, account TEXT, noon_sku TEXT, partner_sku TEXT, title TEXT, brand TEXT,
+            family TEXT, barcodes TEXT, active_price DOUBLE PRECISION, noon_status TEXT, is_active TEXT,
+            upload_id INTEGER)""",
         # noon GRN (goods received) per ASN and SKU
         """CREATE TABLE IF NOT EXISTS grn_lines (
             line_key TEXT PRIMARY KEY, account TEXT, asn TEXT, warehouse TEXT, grn_date TEXT, noon_sku TEXT,
@@ -207,7 +212,7 @@ def replace_table(df, table):
 
 def delete_upload(upload_id):
     with get_engine().begin() as con:
-        for t in ("sales", "transactions", "noon_stock", "daily_sales", "grn_lines"):
+        for t in ("sales", "transactions", "noon_stock", "daily_sales", "grn_lines", "noon_catalog"):
             con.execute(text(f"DELETE FROM {t} WHERE upload_id = :i"), dict(i=upload_id))
         con.execute(text("DELETE FROM uploads WHERE id = :i"), dict(i=upload_id))
     changed()
