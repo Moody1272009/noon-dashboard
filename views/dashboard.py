@@ -1,5 +1,6 @@
 import io
 
+import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
@@ -12,6 +13,9 @@ ui.setup("Noon Dashboard", page="dashboard")
 items, products, tx = calc.get_items()
 ui.need_data(items)
 f = ui.filters(items, "dash")
+if f.empty:
+    st.info("مفيش مبيعات بالفلاتر دي — جرّب شهر تاني أو امسح البحث.")
+    st.stop()
 
 sold = f[f["units"] > 0]
 gross = f["sales"].sum()
@@ -62,8 +66,10 @@ def pl(df):
 
 pl_table = pd.DataFrame({m: pl(g) for m, g in f.groupby("fulfillment")})
 pl_table["Total"] = pl(f)
-pl_table = pl_table.loc[(pl_table.abs() > 0.5).any(axis=1)]
-pct = pl_table.loc["Profit"] / pl_table.loc["Net sales"].replace(0, pd.NA) * 100
+# hide empty fee lines, but always keep the main lines (a small filter can make them all zero)
+keep = (pl_table.abs() > 0.5).any(axis=1) | pl_table.index.isin(["Sales (incl. VAT)", "Net sales", "Profit"])
+pl_table = pl_table.loc[keep]
+pct = pl_table.loc["Profit"] / pl_table.loc["Net sales"].replace(0, np.nan) * 100
 pl_table.loc["Margin %"] = pct
 st.dataframe(pl_table.style.format("{:,.0f}").format("{:.1f}%", subset=pd.IndexSlice[["Margin %"], :]),
              width="stretch")
@@ -72,7 +78,8 @@ st.dataframe(pl_table.style.format("{:,.0f}").format("{:.1f}%", subset=pd.IndexS
 st.subheader("🛒 Express vs Market vs Supermall")
 ch = f.groupby("fulfillment").agg(units=("units", "sum"), sales=("sales", "sum"),
                                   profit=("profit", "sum"), net=("net_sales", "sum")).reset_index()
-ch["margin"] = ch["profit"] / ch["net"] * 100
+ch[["units", "sales", "profit", "net"]] = ch[["units", "sales", "profit", "net"]].astype(float)
+ch["margin"] = ch["profit"] / ch["net"].replace(0, np.nan) * 100
 a, b, cc = st.columns([1, 1, 1.2])
 a.plotly_chart(px.pie(ch, names="fulfillment", values="sales", title="Share of sales", hole=.45,
                       color="fulfillment", color_discrete_map=ui.COLORS).update_layout(height=340),
@@ -94,7 +101,8 @@ st.subheader("🏷️ Brands")
 top_n = st.slider("How many brands", 5, 30, 10)
 br = f.groupby("brand").agg(units=("units", "sum"), sales=("sales", "sum"), profit=("profit", "sum"),
                             net=("net_sales", "sum")).reset_index()
-br["margin"] = br["profit"] / br["net"].replace(0, pd.NA) * 100
+br[["units", "sales", "profit", "net"]] = br[["units", "sales", "profit", "net"]].astype(float)
+br["margin"] = br["profit"] / br["net"].replace(0, np.nan) * 100
 
 
 def hbar(df, x, title, color):
@@ -125,7 +133,7 @@ sku = f.groupby(["partner_sku", "fulfillment"]).agg(
     sales=("sales", "sum"), fees=("fees_ex_vat", "sum"), cost=("cost", "sum"), profit=("profit", "sum"),
     net=("net_sales", "sum"), cost_missing=("cost_missing", "max"),
     cost_from=("cost_basis", "first")).reset_index()
-sku["margin %"] = sku["profit"] / sku["net"].replace(0, pd.NA) * 100
+sku["margin %"] = sku["profit"] / sku["net"].astype(float).replace(0, np.nan) * 100
 sku = sku.sort_values("sales", ascending=False).drop(columns="net")
 only_loss = st.toggle("Show loss-making SKUs only")
 if only_loss:
