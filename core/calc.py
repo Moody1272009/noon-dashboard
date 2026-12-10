@@ -637,6 +637,8 @@ def noon_stock_forecast(items, products, stock, channels, window_days, horizon_d
             "brand": names.loc[missing, "brand"], "family": names.loc[missing, "family"], "warehouses": 0,
             "unsellable_reasons": "", "saleable": 0.0, "inbound": 0.0, "unsellable": 0.0}, index=missing)
         df = pd.concat([df, extra])
+    if df["title"].isna().any():
+        df = fill_titles(df.rename_axis("noon_sku").reset_index()).set_index("noon_sku")
     rates, start, days_used = sales_rates(ch, snaps, channels, end, window_days, short_weight, df.index)
     df = df.join(rates[["units_sold", "oos_days", "rate_7", "rate_long", "daily_rate"]])
     for c in ["units_sold", "oos_days", "rate_long", "daily_rate"]:
@@ -809,7 +811,7 @@ def _deal_catalog(version, account):
         cat["units_30"] = cat["partner_sku"].map(recent.groupby("partner_sku").size()).fillna(0)
     else:
         cat["current_price"], cat["units_30"] = np.nan, 0
-    return cat.sort_values("units_30", ascending=False).reset_index(drop=True)
+    return fill_titles(cat.sort_values("units_30", ascending=False).reset_index(drop=True), account)
 
 
 def _with_dims(g):
@@ -988,3 +990,39 @@ def deal_compare(rows, products, sku_map, target_margin, account=None):
         g.loc[has, "profit_suggested"] = ex - fs - g.loc[has, "cost"]
         g.loc[has, "margin_suggested"] = g.loc[has, "profit_suggested"] / ex
     return g
+
+
+# ---------------------------------------------------------------- product names
+def fill_titles(df, account=None, title_col="title"):
+    """Fill missing names: any uploaded noon stock file, then the monthly sales files, then the matched
+    Odoo product. (The daily sales export has no product name.)"""
+    if df.empty or title_col not in df or df[title_col].notna().all():
+        return df
+    by_noon, by_partner, odoo = _titles(data_version(), _acc(account))
+    out = df.copy()
+    t = out[title_col].replace("", np.nan)
+    if "noon_sku" in out:
+        t = t.fillna(out["noon_sku"].map(by_noon))
+    if "partner_sku" in out:
+        t = t.fillna(out["partner_sku"].map(by_partner))
+        miss = out.loc[t.isna(), "partner_sku"].dropna().astype(str).unique()
+        if len(miss) and len(odoo):
+            m = match_products(pd.Series(miss), odoo, _sku_map(data_version()))
+            names = m.merge(odoo[["odoo_id", "name"]], on="odoo_id", how="left") \
+                .drop_duplicates("partner_sku").set_index("partner_sku")["name"]
+            t = t.fillna(out["partner_sku"].astype(str).map(names))
+    out[title_col] = t
+    return out
+
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=12)
+def _titles(version, account):
+    s = db.read("SELECT noon_sku, partner_sku, title FROM noon_stock WHERE account = :a AND title IS NOT NULL "
+                "ORDER BY snapshot_at DESC", a=account)
+    items, products, _ = get_items(account)
+    i = items[["noon_sku", "partner_sku", "product_name"]].rename(columns={"product_name": "title"}) \
+        if len(items) else pd.DataFrame(columns=["noon_sku", "partner_sku", "title"])
+    both = pd.concat([s, i], ignore_index=True).dropna(subset=["title"])
+    by_noon = both.dropna(subset=["noon_sku"]).drop_duplicates("noon_sku").set_index("noon_sku")["title"]
+    by_partner = both.dropna(subset=["partner_sku"]).drop_duplicates("partner_sku").set_index("partner_sku")["title"]
+    return by_noon, by_partner, products
